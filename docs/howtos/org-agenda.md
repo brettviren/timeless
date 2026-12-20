@@ -13,7 +13,9 @@ In `~/.config/timeless/config.toml`:
 type = "org"
 path = "~/org/timeless.org"
 direction = "both"      # pull, push or both (default)
-# calendar = "work"     # only this calendar; pulled entries go into it
+# push = "work"         # tag rule: which events to write (default: all)
+# redact = "private"    # tag rule: events written only as "Busy"
+# tags = ["org"]        # tags given to entries first added in org
 # horizon = 90          # days ahead to expand complicated repetition
 ```
 
@@ -59,6 +61,11 @@ file:
   adds it to the store and gives it a `TIMELESS_UID`.
 - To delete an entry, delete its heading.  The next sync removes the
   event.  `timeless admin restore` brings it back.
+- Entries written as "Busy" (see `redact`) are copies.  timeless
+  ignores edits to them, and if you delete one, the next sync writes
+  it again.
+
+See [tags and routing](tags-and-routing.md) for `push` and `redact` rules.
 
 timeless owns this file, and each push rewrites it.  Text that is not
 part of an entry is lost.
@@ -73,7 +80,7 @@ timeless writing to it:
 type = "org"
 path = "~/org/notes.org"
 direction = "pull"
-calendar = "notes"
+tags = ["notes"]
 ```
 
 Every heading with an active or `SCHEDULED` timestamp becomes an

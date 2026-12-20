@@ -12,9 +12,13 @@ information.
 - Show the next meeting, today's meetings or the week's.
 - Apply named templates to entries to produce, for example, Zoom join
   links or meeting invitations.
-- Synchronize with endpoints.  Org-agenda files work now.  Google Calendar,
-  Indico and when2meet are planned, and new endpoint types can be added
-  as plugins.
+- Tag events, nest tags in a hierarchy, and write boolean tag rules
+  that decide which events go to which calendar, and which are shown
+  there only as "Busy".
+- Synchronize with endpoints: Google Calendar (read and write), Indico
+  (read), org-agenda files (read and write) and when2meet polls (read,
+  and fill in your availability).  Other packages can add new endpoint
+  types as plugins.
 
 ## Install
 
@@ -22,9 +26,11 @@ information.
 [uv](https://docs.astral.sh/uv/):
 
 ```
-uv tool install git+https://github.com/brettviren/timeless
+uv tool install 'timeless[google] @ git+https://github.com/brettviren/timeless'
 timeless --help
 ```
+
+Leave out `[google]` if you don't need Google Calendar.
 
 To upgrade later, run `uv tool upgrade timeless`.
 
@@ -33,7 +39,7 @@ To develop it:
 ```
 git clone https://github.com/brettviren/timeless
 cd timeless
-uv sync
+uv sync --all-extras
 uv run pytest
 uv run timeless --help
 ```
@@ -62,8 +68,11 @@ https://zoom.us/j/123456789?pwd=AbC
 | `remove`   | remove an entry entirely                                 |
 | `show`     | `next`, `day` (or `today`), `week`, `event`, `list`      |
 | `render`   | apply a named template to meetings                       |
+| `tag`      | `add`, `remove`, `nest`, `unnest`, `list`, `check` tags   |
+| `import`   | import an Indico event by URL                            |
+| `poll`     | `show` a when2meet poll, `fill` in your availability     |
 | `sync`     | synchronize with configured endpoints                    |
-| `admin`    | rarely used commands: `info`, `templates`, `endpoints`, `restore`, `purge`, `dump` |
+| `admin`    | rarely used commands: `info`, `templates`, `endpoints`, `auth`, `remote`, `restore`, `purge`, `dump` |
 
 Every command has `-h`.  Name an event by the id prefix shown in
 listings or by any unique part of its title.
@@ -86,6 +95,13 @@ standup = "{{ start.strftime('%H:%M') }} {{ title }} {{ m.url }}"
 type = "org"
 path = "~/org/timeless.org"
 direction = "push"
+
+[endpoints.gwork]
+type = "google"
+calendar_id = "primary"
+tags = ["work"]
+push = "work or personal"
+redact = "personal"
 ```
 
 ## How-tos
@@ -94,3 +110,7 @@ direction = "push"
 - [Repeating meetings, cancellations and moves](docs/howtos/repeating-meetings.md)
 - [Zoom and Indico links with templates](docs/howtos/meeting-links.md)
 - [Seeing meetings in org-agenda](docs/howtos/org-agenda.md)
+- [Tags and routing](docs/howtos/tags-and-routing.md)
+- [Google Calendar](docs/howtos/google-calendar.md)
+- [Indico](docs/howtos/indico.md)
+- [when2meet polls](docs/howtos/when2meet.md)

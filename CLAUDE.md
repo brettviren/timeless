@@ -38,15 +38,20 @@ Use `git` freely to commit work locally as logical units are completed. Never pu
 Modules under `src/timeless/`, lowest layer first:
 
 - `timeparse.py` human date/time/duration parsing (always relative to a passed-in `now`)
-- `model.py` `Event` (naive wall-clock `start` + IANA `tz`, RRULE, exdates, flat dotted `meta`) and `Occurrence`
+- `model.py` `Event` (naive wall-clock `start` + IANA `tz`, RRULE, exdates, flat dotted `meta`, `tags`, `origin`) and `Occurrence`
+- `rules.py` tag hierarchy closure, pseudo tags (`from:`, `is:`), boolean tag rule parser/evaluator
 - `recur.py` RRULE build/normalize/truncate/expand (dateutil; UNTIL always UTC)
-- `meta.py` Zoom/Indico URL parsing, meta nesting for templates
-- `store.py` sqlite3 `Store`: events, meta, exdates, endpoint `links`; soft delete (tombstones), uuid ids and timestamps to prepare for multi-account sync
+- `meta.py` Zoom/Indico URL parsing and extraction from text, HTML to text, meta nesting
+- `store.py` sqlite3 `Store` (schema 2, migrates 1): events, meta, exdates, tags, tag_parents, endpoint `links` (etag, content hash, mode e.g. "redacted"), endpoint_state; soft delete (tombstones)
 - `edit.py` create/apply `Changes`, cancel/end/detach occurrences
-- `query.py` occurrence windows, next/day/week, target selection
+- `query.py` occurrence windows, next/day/week, rule filtering, target selection
 - `render.py` Jinja2 named templates (config inline → user dirs → `templates/*.j2`)
-- `endpoints/` extensible sync endpoints: `base.Endpoint`, registry with `timeless.endpoints` entry point group, `org.py` (implemented), `stubs.py` (google, indico, when2meet planned)
+- `http.py` stdlib HTTP, injected into endpoints so tests use `tests/fakehttp.py`
+- `when2meet.py` poll page parsing, best times, availability from events, saving
+- `endpoints/` `base.Endpoint` (routing: `push`/`redact` rules, `tags`, `adopt`, `outgoing`), registry with `timeless.endpoints` entry point group; `org.py`, `google.py` (thin `GoogleAPI` wrapper, faked by `tests/fakegoogle.py`), `indico.py`, `when2meet.py`
 - `sync.py` runs configured endpoints (all pulls, then all pushes)
-- `cli.py` Click commands only; top-level verbs `add change cancel remove show render sync`, expert commands under `admin`
+- `cli.py` Click commands only; top-level verbs `add change cancel remove show render tag import poll sync`, expert commands under `admin`
 
-Planned next: synchronizing stores across multiple user accounts; real Google, Indico and when2meet endpoints.
+Routing policy: an event always goes back to its origin endpoint; edits/deletions are pulled from origin or full copies, ignored for redacted copies; pull runs before push so the remote wins conflicts.
+
+Planned next: synchronizing stores across multiple user accounts.

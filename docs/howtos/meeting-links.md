@@ -67,7 +67,8 @@ use [Jinja2](https://jinja.palletsprojects.com/).  The variables are:
 
 | variable                   | meaning                                           |
 |----------------------------|---------------------------------------------------|
-| `title`, `location`, `description`, `calendar` | entry fields                  |
+| `title`, `location`, `description` | entry fields                              |
+| `tags`, `origin`           | the entry's tags, and `cli` or the endpoint it came from |
 | `start`, `end`             | datetimes in your time zone (use `.strftime`)     |
 | `duration`, `minutes`      | length as a timedelta, and as minutes             |
 | `all_day`, `recurring`, `repeats` | flags, and a description of the rule       |
