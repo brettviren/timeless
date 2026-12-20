@@ -8,7 +8,8 @@ from zoneinfo import ZoneInfo
 
 import click
 
-from . import edit, query, rules, sync
+from . import edit, query, rules, sync, when2meet
+from .endpoints import indico
 from .config import Settings, load_settings
 from .endpoints import EndpointError, endpoint_types
 from .meta import parse_assignments
@@ -449,6 +450,74 @@ def tag_check(app, rule):
     """
     for event in query.filtered(app.store, rule):
         click.echo(app.render("brief", event))
+
+
+# ---- import
+
+
+@cli.command("import", no_args_is_help=True)
+@click.argument("urls", nargs=-1, required=True)
+@click.option("-T", "--tag", "tags", multiple=True, help="Tag imported events (repeatable).")
+@pass_app
+def import_cmd(app, urls, tags):
+    """Import events from URLS (Indico event pages).
+
+    A configured indico endpoint for the same server supplies the API
+    token needed for protected events.  Importing again updates the event.
+
+    \b
+    Example:
+      timeless import https://indico.cern.ch/event/1234567/ -T dune
+    """
+    for url in urls:
+        event = indico.import_url(url, app.settings, app.store, set(tags))
+        click.echo(app.render("brief", event))
+
+
+# ---- poll
+
+
+@cli.group(cls=Group, context_settings=CONTEXT)
+def poll():
+    """Read when2meet polls and fill in your availability."""
+
+
+@poll.command("show", no_args_is_help=True)
+@click.argument("url")
+@click.option("-n", "--count", default=5, show_default=True, help="How many best times.")
+@pass_app
+def poll_show(app, url, count):
+    """Show who is in the poll at URL and the times most can make."""
+    found = when2meet.fetch(url)
+    zone = ZoneInfo(app.tz)
+    click.secho(f"{found.title}  ({len(found.people)} people: "
+                f"{', '.join(sorted(found.people.values()))})", bold=True)
+    for span in when2meet.best(found)[:count]:
+        start, end = span.start.astimezone(zone), span.end.astimezone(zone)
+        click.echo(f"{start:%a %Y-%m-%d %H:%M}-{end:%H:%M}  {len(span.names)}: "
+                   f"{', '.join(span.names)}")
+
+
+@poll.command("fill", no_args_is_help=True)
+@click.argument("url")
+@click.option("--name", required=True, help="Your name in the poll.")
+@click.option("--password", default="", help="Your poll password, if any.")
+@click.option("--busy", default="true", show_default=True, metavar="RULE",
+              help='Tag rule of events that make you unavailable, e.g. "not is:all-day".')
+@click.option("-n", "--dry-run", is_flag=True, help="Show availability without saving it.")
+@pass_app
+def poll_fill(app, url, name, password, busy, dry_run):
+    """Mark yourself available in the poll at URL whenever the store
+    has no busy event."""
+    found = when2meet.fetch(url)
+    free = when2meet.free_slots(found, query.filtered(app.store, busy))
+    zone = ZoneInfo(app.tz)
+    for day, slots in when2meet.by_day(found, free, zone):
+        click.echo(f"{day:%a %Y-%m-%d}  {slots}")
+    if dry_run:
+        return
+    when2meet.save(found, when2meet.login(found, name, password), free)
+    click.echo(f"saved: available in {sum(free)} of {len(free)} slots")
 
 
 # ---- sync
