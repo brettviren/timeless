@@ -48,20 +48,18 @@ four steps:
 3. *Contact information*: your email.
 4. *Finish*: agree to the policy, then click **Create**.
 
-### 4. Publish the app
+### 4. Add yourself as a test user
 
-In the left menu of Google Auth Platform, open **Audience**.  The
-*Publishing status* is "Testing".  Click **Publish app** and confirm.
+In the left menu of Google Auth Platform, open **Audience**.  Leave
+*Publishing status* at "Testing".  Under *Test users*, click **Add
+users** and add every Google account you'll sign in with.
 
-Do this step: in "Testing" mode, Google ends every sign-in after 7
-days, so `timeless sync` would fail every week until you sign in again.
-A published app keeps working.  Google may say the app needs
-verification.  You can ignore that, because verification only matters
-for apps used by more than 100 people.
-
-If you'd rather stay in "Testing", add every Google account you'll
-sign in with under *Test users* on the same page, and expect to run
-`timeless admin auth` again weekly.
+In "Testing" mode, Google ends every sign-in after 7 days.  When a
+sync reports that the sign-in expired, run `timeless admin auth`
+again; it takes one click in the browser.  The **Publish app** button
+on this page would avoid that, but Google asks a published app for
+branding (logo, home page, privacy policy, terms of service and an
+authorized domain you own), which isn't worth it for personal use.
 
 ### 5. Create the client
 
@@ -117,8 +115,8 @@ In the browser:
 - When the browser says the flow is complete, close the tab.
 
 The token is saved in `~/.local/share/timeless/google/ACCOUNT.json`.
-If a sync later reports that the sign-in expired or was revoked, run
-`timeless admin auth` again.  A work account's administrator may block
+When a sync reports that the sign-in expired or was revoked (weekly,
+in "Testing" mode), run `timeless admin auth` again.  A work account's administrator may block
 apps that Google hasn't verified.  If so, sign in to that account
 with a client created in a project of the work organization, using
 the "Internal" audience.

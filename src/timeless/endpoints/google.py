@@ -134,8 +134,7 @@ def load_credentials(client_file: Path, token_file: Path, interactive: bool = Fa
         except RefreshError as err:
             raise EndpointError(
                 f"Google sign-in {token_file.stem!r} expired or was revoked ({err}): "
-                "run 'timeless admin auth ENDPOINT' again.  If this happens every "
-                "week, publish the OAuth app (see the Google how-to)") from err
+                "run 'timeless admin auth ENDPOINT' again") from err
     elif interactive:
         if not client_file.exists():
             raise EndpointError(f"no OAuth client file {client_file}; see the Google how-to")
