@@ -163,3 +163,110 @@ send them as busy time only, add a `redact` rule.  See
 - timeless keeps each event's id, tags and metadata in private event
   properties.  These let several timeless stores, for example on
   different accounts, recognize the same event.
+
+## For the maintainer: a verified client for all users
+
+Every user above creates their own OAuth client, and in "Testing" mode
+signs in again weekly.  A single *verified* client, shipped with
+timeless, would let any user just run `timeless admin auth`, with no
+Cloud console, no weekly sign-in and no "unverified app" warning.
+Verification is free for the Calendar scope, which Google classes as
+"sensitive" (the paid security assessment applies only to "restricted"
+scopes such as Gmail and Drive).  Google's review takes from a few
+days to a few weeks.
+
+The client secret of a desktop app isn't treated as confidential by
+Google, so the client JSON may be published in the repository.  Users
+still keep their own tokens on their own computers, and all users
+share the project's API quota.
+
+### 1. Publish the web pages
+
+Google needs a home page and a privacy policy on a domain you own.
+`docs/index.md`, `docs/privacy.md` and `docs/terms.md` are written for
+this.  In the GitHub repository, under *Settings → Pages*, set the
+source to *Deploy from a branch*, branch `master` (or `main`), folder
+`/docs`.  The pages appear at:
+
+- <https://brettviren.github.io/timeless/> (home page)
+- <https://brettviren.github.io/timeless/privacy.html>
+- <https://brettviren.github.io/timeless/terms.html>
+
+They must be reachable without signing in, name the app as on the
+consent screen ("timeless"), and the home page must link to the
+privacy policy.  Update them if timeless starts using Google data
+differently.
+
+### 2. Prove you own the domain
+
+Open [Google Search Console](https://search.google.com/search-console)
+with the Google account that owns the Cloud project, add a *URL
+prefix* property `https://brettviren.github.io/`, and choose the *HTML
+file* method.
+
+The file must be served from the root of the domain, not from
+`/timeless/`.  The root is the user site, from the repository
+`brettviren/brettviren.github.io`.  Create that repository if you don't
+have it, commit Google's `googleXXXX.html` file to it, wait for Pages
+to publish it, then click *Verify*.  Leave the file there; Google
+checks it again from time to time.
+
+`github.io` is on the public suffix list, so `brettviren.github.io`
+counts as a domain of its own.  If Google refuses it anyway, a custom
+domain (about $10–15 a year) pointed at GitHub Pages works too.
+
+### 3. Fill in the branding
+
+In Google Auth Platform → **Branding**:
+
+- *App name*: `timeless`; *User support email*: yours
+- *App home page*: `https://brettviren.github.io/timeless/`
+- *Privacy policy*: `https://brettviren.github.io/timeless/privacy.html`
+- *Terms of service*: `https://brettviren.github.io/timeless/terms.html`
+- *Authorized domains*: `brettviren.github.io`
+- *Developer contact*: your email
+- *App logo*: optional.  Leave it out unless you want to go through
+  the logo review too.
+
+### 4. Declare the scope
+
+In **Data Access**, click *Add or remove scopes* and add
+`https://www.googleapis.com/auth/calendar` (timeless's only scope).
+In the justification, explain that timeless is a local calendar tool
+that reads the user's chosen calendars into a local database and
+writes events back to them according to the user's own rules, that it
+also lists calendars so the user can choose them, and that no data
+goes to any server of the developer.  If Google asks for a narrower
+scope, report it as an issue: timeless could use
+`calendar.events` plus read-only access to the calendar list instead.
+
+### 5. Record a demo video
+
+Record a short video and upload it to YouTube (unlisted is fine).
+Show:
+
+1. the consent screen during `timeless admin auth`, with the app name
+   and, in the browser's address bar, the client id;
+2. `timeless admin remote` listing calendars;
+3. `timeless sync`, with an event appearing in timeless (`timeless show
+   week`) and an event pushed from timeless appearing in Google
+   Calendar.
+
+Narration or captions saying what each step uses the access for
+help.
+
+### 6. Publish and submit
+
+In **Audience**, click **Publish app**.  Then in **Verification
+Center**, submit for verification with the video link and the
+justification.  Watch the project owner's email: Google often asks
+questions, and replies within a few days keep the review going.  Until
+it is verified, the app works for up to 100 users, who see the
+"unverified app" warning, but their sign-ins no longer expire weekly.
+
+### 7. Ship the client
+
+Once verified, the client JSON (from *Clients*, or remade from the id
+and secret) can be added to the timeless package as the default for
+users without their own `credentials` file.  timeless doesn't do this
+yet.
