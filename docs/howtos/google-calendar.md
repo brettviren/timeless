@@ -37,18 +37,34 @@ Search for **Google Calendar API**, open it (it is in the
 
 Search for **Google Auth Platform**.  Older guides call this the
 "OAuth consent screen", and searching for that name works too.  If it
-says it isn't configured yet, click **Get started** and fill in the
-four steps:
+says it isn't configured yet, click **Get started**.
 
-1. *App information*: an app name, for example `timeless`, and your
-   email as the support email.
-2. *Audience*: choose **External**.  "Internal" exists only for Google
-   Workspace organizations and allows only accounts of that
-   organization.
-3. *Contact information*: your email.
-4. *Finish*: agree to the policy, then click **Create**.
+Then choose the *audience*, meaning who may sign in with this client.
+You can only choose once: an app's audience can't be changed to or
+from "Personal" later.  If you need a different audience, create a new
+project.
 
-### 4. Add yourself as a test user
+**Personal (recommended).**  Only the Google account that created the
+app can sign in.  In return there is no weekly sign-in, no "unverified
+app" warning, and no branding or verification.  Its setup page is
+<https://console.cloud.google.com/auth/overview/personal>.  Give an app
+name, for example `timeless`, and your email, and finish.  For a
+second Google account, such as a work account, sign in to the console
+as that account and make a separate Personal project for it (see
+step 6).
+
+**External (fallback).**  Use this if Personal isn't offered, or to
+let several accounts share one client.  In the *Get started* steps,
+give an app name and your support email, choose **External** as the
+audience, give your contact email, agree to the policy and click
+**Create**.  Then go to step 4.
+
+"Internal" exists only for Google Workspace organizations and allows
+only accounts of that organization.
+
+### 4. External only: add test users
+
+Skip this for a Personal app.
 
 In the left menu of Google Auth Platform, open **Audience**.  Leave
 *Publishing status* at "Testing".  Under *Test users*, click **Add
@@ -58,8 +74,12 @@ In "Testing" mode, Google ends every sign-in after 7 days.  When a
 sync reports that the sign-in expired, run `timeless admin auth`
 again; it takes one click in the browser.  The **Publish app** button
 on this page would avoid that, but Google asks a published app for
-branding (logo, home page, privacy policy, terms of service and an
-authorized domain you own), which isn't worth it for personal use.
+branding (home page, privacy policy, terms of service and an
+authorized domain you own); see the maintainer section at the end.
+
+Some guides, such as gcalcli's, describe this External and Testing
+setup, but they don't mention the 7-day limit and they use older
+screen names.
 
 ### 5. Create the client
 
@@ -85,8 +105,16 @@ mv ~/Downloads/client_secret_*.json ~/.config/timeless/google-client.json
 ```
 
 To keep it elsewhere, give its path with the `credentials` key in an
-endpoint's config.  One client serves every Google account you use,
-whether personal or work.
+endpoint's config.  An External client serves every Google account
+added as a test user.  A Personal client serves only its own account,
+so give each account's endpoints that account's client file:
+
+```toml
+[endpoints.gwork]
+type = "google"
+account = "work"
+credentials = "~/.config/timeless/google-client-work.json"
+```
 
 ## Configure calendars
 
@@ -107,8 +135,9 @@ timeless admin auth gwork
 In the browser:
 
 - Pick the Google account that owns the calendar.
-- Google warns "Google hasn't verified this app".  It is your own
-  app, so click **Advanced**, then **Go to timeless (unsafe)**.
+- With an External client, Google warns "Google hasn't verified this
+  app".  It is your own app, so click **Advanced**, then **Go to
+  timeless (unsafe)**.  A Personal client shows no such warning.
 - On the permissions page, **tick the box** for access to your Google
   Calendar.  If you leave it unticked, timeless can't read or write
   anything.
@@ -116,10 +145,11 @@ In the browser:
 
 The token is saved in `~/.local/share/timeless/google/ACCOUNT.json`.
 When a sync reports that the sign-in expired or was revoked (weekly,
-in "Testing" mode), run `timeless admin auth` again.  A work account's administrator may block
-apps that Google hasn't verified.  If so, sign in to that account
-with a client created in a project of the work organization, using
-the "Internal" audience.
+with an External client in "Testing" mode), run `timeless admin auth`
+again.  A work account's administrator may block apps that Google
+hasn't verified.  If so, use a Personal client created by that
+account, or one in a project of the work organization with the
+"Internal" audience.
 
 To list the calendars the account can see, with their ids:
 
@@ -166,10 +196,10 @@ send them as busy time only, add a `redact` rule.  See
 
 ## For the maintainer: a verified client for all users
 
-Every user above creates their own OAuth client, and in "Testing" mode
-signs in again weekly.  A single *verified* client, shipped with
-timeless, would let any user just run `timeless admin auth`, with no
-Cloud console, no weekly sign-in and no "unverified app" warning.
+Every user above creates their own OAuth client, which takes some
+effort even with a Personal app.  A single *verified* client, shipped
+with timeless, would let any user just run `timeless admin auth`, with
+no Cloud console, no weekly sign-in and no "unverified app" warning.
 Verification is free for the Calendar scope, which Google classes as
 "sensitive" (the paid security assessment applies only to "restricted"
 scopes such as Gmail and Drive).  Google's review takes from a few
