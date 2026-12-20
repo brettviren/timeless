@@ -128,7 +128,14 @@ def load_credentials(client_file: Path, token_file: Path, interactive: bool = Fa
     if creds and creds.valid and not interactive:
         return creds
     if creds and creds.expired and creds.refresh_token and not interactive:
-        creds.refresh(Request())
+        from google.auth.exceptions import RefreshError
+        try:
+            creds.refresh(Request())
+        except RefreshError as err:
+            raise EndpointError(
+                f"Google sign-in {token_file.stem!r} expired or was revoked ({err}): "
+                "run 'timeless admin auth ENDPOINT' again.  If this happens every "
+                "week, publish the OAuth app (see the Google how-to)") from err
     elif interactive:
         if not client_file.exists():
             raise EndpointError(f"no OAuth client file {client_file}; see the Google how-to")
