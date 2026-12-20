@@ -7,6 +7,7 @@ Metadata is flat string key/value pairs with dotted keys.  Well known keys:
   url, phone, notes
 """
 
+import html
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -83,3 +84,30 @@ def nest(flat: dict[str, str]) -> dict:
         else:
             node[last] = flat[key]
     return out
+
+
+ZOOM_URL_RE = re.compile(r"https://[\w.-]*zoom(?:gov)?\.us/(?:j|w|my|s)/[^\s\"'<>]+")
+INDICO_URL_RE = re.compile(r"https?://[^\s\"'<>]*/(?:event|e)/\d+/?[^\s\"'<>]*")
+
+
+def extract_links(text: str) -> dict[str, str]:
+    """Meta for the first Zoom and Indico URLs found in free text."""
+    out = {}
+    m = ZOOM_URL_RE.search(text or "")
+    if m:
+        out.update(parse_zoom(m[0].rstrip(".,;)")))
+    m = INDICO_URL_RE.search(text or "")
+    if m and "indico" in m[0]:
+        out.update(parse_indico(m[0].rstrip(".,;)")))
+    return out
+
+
+def html_to_text(text: str) -> str:
+    """Rough plain text from the HTML some services put in descriptions."""
+    if not re.search(r"<(br|p|div|a|b|i|span|ul|li)\b", text or "", re.I):
+        return text or ""
+    text = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", text, flags=re.I)
+    text = re.sub(r"<a\s[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+                  lambda m: m[2] if m[2] == m[1] else f"{m[2]} ({m[1]})", text, flags=re.I | re.S)
+    text = re.sub(r"<[^>]+>", "", text)
+    return html.unescape(text).strip()

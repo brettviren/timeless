@@ -16,18 +16,6 @@ class _Planned(Endpoint):
     pull = push = _todo
 
 
-class GoogleEndpoint(_Planned):
-    """Google Calendar via the Calendar API.
-
-    Planned config: calendar_id, credentials (OAuth client file), token.
-    Mapping: RRULE/EXDATE map directly; zoom/indico meta go to the event
-    description and conferenceData.
-    """
-
-    type_name = "google"
-    description = "Google Calendar (planned)"
-
-
 class IndicoEndpoint(_Planned):
     """Indico events and categories via the Indico HTTP export API.
 

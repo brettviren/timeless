@@ -523,8 +523,30 @@ def endpoints(app):
         click.echo(f"  {name:12} {dirs:10} {cls.description}")
     click.secho("configured:", bold=True)
     for name, cfg in app.settings.endpoints.items():
+        ep = sync.configured(app.settings, [name])[0]
         click.echo(f"  {name:12} type={cfg.get('type')} "
-                   f"direction={cfg.get('direction', 'default')}")
+                   f"direction={'/'.join(sorted(ep.wanted))} push={ep.push_rule} "
+                   f"redact={ep.redact_rule} tags={','.join(sorted(ep.tags)) or '-'}")
+
+
+@admin.command(no_args_is_help=True)
+@click.argument("endpoint")
+@pass_app
+def auth(app, endpoint):
+    """Authorize access for ENDPOINT (e.g. Google sign-in in a browser)."""
+    [ep] = sync.configured(app.settings, [endpoint])
+    ep.authorize()
+    click.echo(f"{endpoint}: authorized")
+
+
+@admin.command(no_args_is_help=True)
+@click.argument("endpoint")
+@pass_app
+def remote(app, endpoint):
+    """Show what ENDPOINT can see remotely (e.g. Google calendar ids)."""
+    [ep] = sync.configured(app.settings, [endpoint])
+    for line in ep.remote_info():
+        click.echo(line)
 
 
 @admin.command(no_args_is_help=True)

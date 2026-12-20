@@ -16,6 +16,12 @@ dependencies = [
 [project.scripts]
 timeless = "timeless:main"
 
+[project.optional-dependencies]
+google = [
+    "google-api-python-client>=2.204.1",
+    "google-auth-oauthlib>=1.6.0",
+]
+
 [tool.setuptools.package-data]
 timeless = ["templates/*.j2"]
 

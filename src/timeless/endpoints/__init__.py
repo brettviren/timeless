@@ -14,7 +14,7 @@ __all__ = ["Endpoint", "EndpointError", "SyncReport", "endpoint_types", "make_en
 
 BUILTIN = {
     "org": "timeless.endpoints.org:OrgEndpoint",
-    "google": "timeless.endpoints.stubs:GoogleEndpoint",
+    "google": "timeless.endpoints.google:GoogleEndpoint",
     "indico": "timeless.endpoints.stubs:IndicoEndpoint",
     "when2meet": "timeless.endpoints.stubs:When2meetEndpoint",
 }
