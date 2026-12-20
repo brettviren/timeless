@@ -1,0 +1,1 @@
+{% if meta.indico.url %}{{ meta.indico.url }}{% elif meta.indico.server and meta.indico.event %}{{ meta.indico.server }}/event/{{ meta.indico.event }}/{% endif %}

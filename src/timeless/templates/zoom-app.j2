@@ -1,0 +1,1 @@
+{% if meta.zoom.id %}zoommtg://{{ meta.zoom.domain or 'zoom.us' }}/join?action=join&confno={{ meta.zoom.id }}{% if meta.zoom.pwd %}&pwd={{ meta.zoom.pwd }}{% endif %}{% endif %}

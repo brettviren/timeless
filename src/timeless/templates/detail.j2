@@ -1,0 +1,25 @@
+{{ title }}
+  id:        {{ uid }}
+  when:      {{ start.strftime('%a %Y-%m-%d') }}{% if not all_day %} {{ start.strftime('%H:%M') }}-{{ end.strftime('%H:%M %Z') }}{% endif %} ({{ duration|duration }})
+{% if event_tz != tz %}
+  local:     {{ event_start.strftime('%a %Y-%m-%d %H:%M %Z') }} ({{ event_tz }})
+{% endif %}
+{% if recurring %}
+  repeats:   {{ repeats }}
+{% endif %}
+{% for c in cancelled %}
+  cancelled: {{ c.strftime('%a %Y-%m-%d %H:%M') }}
+{% endfor %}
+{% if calendar != 'default' %}
+  calendar:  {{ calendar }}
+{% endif %}
+{% if location %}
+  location:  {{ location }}
+{% endif %}
+{% for key, value in m|dictsort %}
+  {{ key }}: {{ value }}
+{% endfor %}
+{% if description %}
+
+{{ description|indent(2, first=True) }}
+{% endif %}

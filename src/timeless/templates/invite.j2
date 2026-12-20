@@ -1,0 +1,28 @@
+{{ title }}
+{{ start.strftime('%A %B %-d, %Y') }}{% if not all_day %}, {{ start.strftime('%H:%M') }}-{{ end.strftime('%H:%M %Z') }}{% endif %}
+
+
+{% if recurring %}
+Repeats {{ repeats }}.
+{% endif %}
+{% if location %}
+Location: {{ location }}
+{% endif %}
+{% if meta.zoom.id or meta.zoom.url %}
+Join Zoom: {% include 'zoom-url.j2' %}
+
+{% if meta.zoom.id %}
+Meeting ID: {{ meta.zoom.id }}
+{% endif %}
+{% if meta.zoom.passcode %}
+Passcode: {{ meta.zoom.passcode }}
+{% endif %}
+{% endif %}
+{% if meta.indico.url %}
+Agenda: {{ meta.indico.url }}
+{% if meta.indico.password %}
+Agenda password: {{ meta.indico.password }}
+{% endif %}
+{% elif m.url %}
+Link: {{ m.url }}
+{% endif %}

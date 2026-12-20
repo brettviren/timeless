@@ -1,0 +1,478 @@
+"""The timeless command line interface.  No business logic lives here."""
+
+import json
+from dataclasses import asdict
+from datetime import datetime
+from functools import cached_property, wraps
+from zoneinfo import ZoneInfo
+
+import click
+
+from . import edit, query, sync
+from .config import Settings, load_settings
+from .endpoints import EndpointError, endpoint_types
+from .meta import parse_assignments
+from .render import Renderer, context
+from .store import Store
+from .timeparse import parse_when
+
+CONTEXT = dict(help_option_names=["-h", "--help"], max_content_width=100)
+ERRORS = (ValueError, LookupError, EndpointError, FileNotFoundError)
+
+
+class App:
+    """Lazily built resources shared by commands."""
+
+    def __init__(self, settings: Settings, now: datetime):
+        self.settings = settings
+        self.now = now
+
+    @cached_property
+    def store(self) -> Store:
+        return Store(self.settings.database)
+
+    @cached_property
+    def renderer(self) -> Renderer:
+        return Renderer(self.settings.template_dirs, self.settings.templates)
+
+    @property
+    def tz(self) -> str:
+        return self.settings.timezone
+
+    def render(self, template: str, item) -> str:
+        return self.renderer.render(template, context(item, self.tz, self.now))
+
+    def echo(self, template: str, item, indent: str = ""):
+        """Print a rendering of item, unless it renders empty."""
+        text = self.render(template, item)
+        if text.strip():
+            click.echo(indent + text)
+
+
+class Group(click.Group):
+    """A group that accepts command aliases and reports errors tidily."""
+
+    aliases = {"today": "day", "rm": "remove", "edit": "change"}
+
+    def get_command(self, ctx, name):
+        return super().get_command(ctx, self.aliases.get(name, name))
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except KeyError as err:
+            raise click.ClickException(str(err.args[0])) from err
+        except ERRORS as err:
+            raise click.ClickException(str(err)) from err
+
+
+pass_app = click.make_pass_decorator(App)
+
+
+@click.group(cls=Group, context_settings=CONTEXT)
+@click.option("-c", "--config", type=click.Path(dir_okay=False),
+              help="Config file [default: ~/.config/timeless/config.toml].")
+@click.option("--db", type=click.Path(dir_okay=False), help="The sqlite3 database file.")
+@click.option("--tz", help="Time zone for input and display (IANA name).")
+@click.option("--now", hidden=True, help="Pretend it is this date/time (for testing).")
+@click.version_option(package_name="timeless")
+@click.pass_context
+def cli(ctx, config, db, tz, now):
+    """Manage calendar entries in a central store and sync them with
+    other calendars.
+
+    EVENT arguments may be given as a uid prefix (as shown in listings)
+    or by (part of) the title.  Dates and times accept forms like
+    "2026-12-21 14:00", "tomorrow 9am", "fri", "next mon 10:30", "+2d".
+    """
+    settings = load_settings(config, db, tz)
+    zone = ZoneInfo(settings.timezone)
+    when = datetime.now(zone)
+    if now:
+        when = parse_when(now, when.replace(tzinfo=None))[0].replace(tzinfo=zone)
+    ctx.obj = App(settings, when)
+
+
+def event_options(changing: bool):
+    """Options shared by add and change."""
+    def decorate(func):
+        opts = [
+            click.option("-d", "--duration", help="Length like 1h, 90m, 1h30m, 2d."),
+            click.option("-e", "--end", help="End date/time (instead of --duration)."),
+            click.option("--all-day/--timed", default=None,
+                         help="All-day event [default: when START has no time]."),
+            click.option("--tz", "zone", help="The event's own time zone."),
+            click.option("-r", "--repeat",
+                         type=click.Choice(["daily", "weekly", "weekdays", "monthly",
+                                            "yearly", "none"], case_sensitive=False),
+                         help="Repeat the event."),
+            click.option("--every", "interval", type=int,
+                         help="Repeat every N days/weeks/... (with --repeat)."),
+            click.option("--days", "byday",
+                         help="Weekdays to repeat on, e.g. mo,th (with --repeat)."),
+            click.option("--count", type=int, help="Stop after N occurrences."),
+            click.option("--until", help="Stop repeating after this date."),
+            click.option("--rrule", help="A raw RFC 5545 RRULE (expert)."),
+            click.option("-l", "--location", help="Where it happens."),
+            click.option("--description", help="Free text notes."),
+            click.option("-C", "--calendar", help="Calendar name [default: default]."),
+            click.option("-z", "--zoom", help="Zoom meeting id or join URL."),
+            click.option("-p", "--passcode", help="Zoom passcode."),
+            click.option("-u", "--url", help="URL of an agenda or meeting page."),
+            click.option("-i", "--indico", help="Indico event URL."),
+            click.option("--indico-password", help="Password protecting the Indico event."),
+            click.option("-m", "--meta", multiple=True, metavar="KEY=VALUE",
+                         help="Set any metadata (repeatable)."),
+        ]
+        if changing:
+            opts += [
+                click.option("-t", "--title", help="New title."),
+                click.option("-s", "--start", help="New start date/time."),
+                click.option("--unset", multiple=True, metavar="KEY",
+                             help="Remove metadata KEY (and KEY.*) (repeatable)."),
+            ]
+        for opt in reversed(opts):
+            func = opt(func)
+        return func
+    return decorate
+
+
+def make_changes(opts: dict) -> edit.Changes:
+    byday = opts.pop("byday", None)
+    zone = opts.pop("zone", None)
+    meta = parse_assignments(opts.pop("meta", ()))
+    unset = list(opts.pop("unset", ()))
+    return edit.Changes(**opts, tz=zone, meta=meta, unset=unset,
+                        byday=byday.split(",") if byday else None)
+
+
+@cli.command(no_args_is_help=True)
+@click.argument("title")
+@click.argument("start")
+@event_options(changing=False)
+@pass_app
+def add(app, title, start, **opts):
+    """Add an event called TITLE starting at START.
+
+    \b
+    Examples:
+      timeless add "Dentist" "2027-01-05 15:00" -d 45m -l "Main St"
+      timeless add "Group meeting" "tue 14:00" -r weekly -z https://zoom.us/j/123?pwd=x
+      timeless add "Vacation" 2027-02-01 -e 2027-02-05
+    """
+    event = edit.create(title, make_changes(dict(opts, start=start)), app.now, app.tz)
+    app.store.save(event)
+    click.echo(app.render("detail", query.next_of(event, app.now)))
+
+
+@cli.command(no_args_is_help=True)
+@click.argument("event")
+@click.option("--on", "on", metavar="WHEN",
+              help="Change only the occurrence of a repeating event on this date.")
+@event_options(changing=True)
+@pass_app
+def change(app, event, on, **opts):
+    """Change an EVENT.
+
+    With --on, the one occurrence is split from the series and changed
+    alone (e.g. a weekly meeting moved for one week).
+
+    \b
+    Examples:
+      timeless change dentist -s "2027-01-06 10:00"
+      timeless change "group meeting" -z 987654321 -p secret
+      timeless change "group meeting" --on 2027-01-12 -s "2027-01-13 14:00"
+    """
+    target = app.store.resolve(event)
+    changes = make_changes(opts)
+    if on:
+        if changes.repetition:
+            raise click.UsageError("repetition options can not be used with --on")
+        single = edit.detach(target, on, app.now)
+        edit.apply(single, changes, app.now)
+        app.store.save(target)
+        target = single
+    else:
+        edit.apply(target, changes, app.now)
+    app.store.save(target)
+    click.echo(app.render("detail", query.next_of(target, app.now)))
+
+
+@cli.command(no_args_is_help=True)
+@click.argument("event")
+@click.argument("when", nargs=-1)
+@click.option("-f", "--from", "from_", metavar="WHEN",
+              help="End the series: cancel this and all later occurrences.")
+@click.option("--undo", is_flag=True, help="Restore the given cancelled occurrences.")
+@pass_app
+def cancel(app, event, when, from_, undo):
+    """Cancel occurrences of a repeating EVENT.
+
+    WHEN is a date (or date and time if several occur that day).  To
+    delete an event entirely use "remove".
+
+    \b
+    Examples:
+      timeless cancel "group meeting" 2026-12-29 2027-01-05
+      timeless cancel "group meeting" --from 2027-06-01
+    """
+    target = app.store.resolve(event)
+    if not when and not from_:
+        raise click.UsageError("give occurrence dates and/or --from")
+    if from_ and undo:
+        raise click.UsageError("--from can not be undone; use change --until")
+    for dt in edit.cancel(target, list(when), app.now, undo=undo):
+        click.echo(f"{'restored' if undo else 'cancelled'} {target.title!r} at {dt:%a %Y-%m-%d %H:%M}")
+    if from_:
+        dt = edit.end_series(target, from_, app.now)
+        click.echo(f"ended {target.title!r} before {dt:%a %Y-%m-%d %H:%M}")
+    app.store.save(target)
+
+
+@cli.command(no_args_is_help=True)
+@click.argument("events", nargs=-1, required=True)
+@pass_app
+def remove(app, events):
+    """Remove EVENTS entirely (all occurrences).
+
+    Removed events can be brought back with "admin restore".
+    """
+    for ref in events:
+        target = app.store.resolve(ref)
+        app.store.delete(target.uid)
+        click.echo(f"removed {target.short} {target.title!r}")
+
+
+# ---- show
+
+
+@cli.group(cls=Group, context_settings=CONTEXT)
+@click.option("-t", "--template", help="Format entries with this template.")
+@click.option("-C", "--calendar", help="Only show this calendar.")
+@click.pass_context
+def show(ctx, template, calendar):
+    """Show upcoming meetings, a day, a week or event details."""
+    ctx.meta["template"] = template
+    ctx.meta["calendar"] = calendar
+
+
+def _events(app):
+    return app.store.events(calendar=click.get_current_context().meta["calendar"])
+
+
+def _template(default):
+    return click.get_current_context().meta["template"] or default
+
+
+def _show_days(app, occs, bounds):
+    template = _template("oneline")
+    for day, group in query.by_day(occs, app.tz, *bounds):
+        lines = [app.render(template, occ) for occ in group]
+        lines = [ln for ln in lines if ln.strip()]
+        if lines:
+            click.secho(f"{day:%a %Y-%m-%d}", bold=True)
+            click.echo("\n".join("  " + ln for ln in lines))
+
+
+@show.command("next")
+@click.option("-n", "--count", default=1, show_default=True, help="How many.")
+@pass_app
+def show_next(app, count):
+    """The next meeting(s), including one in progress."""
+    occs = query.upcoming(_events(app), app.now, count)
+    if not occs:
+        click.echo("nothing upcoming")
+    for occ in occs:
+        app.echo(_template("brief"), occ)
+
+
+@show.command("day")
+@click.argument("date", default="today")
+@pass_app
+def show_day(app, date):
+    """Meetings on DATE [default: today].  Alias: today."""
+    day, _ = parse_when(date, app.now.replace(tzinfo=None))
+    occs = query.window(_events(app), *query.day_bounds(day.date(), app.tz))
+    click.secho(f"{day:%a %Y-%m-%d}", bold=True)
+    for occ in occs:
+        app.echo(_template("oneline"), occ, "  ")
+    if not occs:
+        click.echo("  nothing scheduled")
+
+
+@show.command("week")
+@click.argument("date", default="today")
+@pass_app
+def show_week(app, date):
+    """Meetings in the week containing DATE [default: today]."""
+    day, _ = parse_when(date, app.now.replace(tzinfo=None))
+    bounds = query.week_bounds(day.date(), app.tz, app.settings.week_start)
+    occs = query.window(_events(app), *bounds)
+    _show_days(app, occs, bounds)
+    if not occs:
+        click.echo(f"nothing scheduled in week of {bounds[0]:%Y-%m-%d}")
+
+
+@show.command("event", no_args_is_help=True)
+@click.argument("events", nargs=-1, required=True)
+@pass_app
+def show_event(app, events):
+    """Full details of EVENTS, showing the next occurrence of each."""
+    for i, ref in enumerate(events):
+        if i:
+            click.echo()
+        click.echo(app.render(_template("detail"), query.next_of(app.store.resolve(ref), app.now)))
+
+
+@show.command("list")
+@pass_app
+def show_list(app):
+    """All events (each repeating event listed once)."""
+    for event in _events(app):
+        click.echo(app.render(_template("brief"), event)
+                   + (f"  {{{context(event, app.tz)['repeats']}}}" if event.rrule else ""))
+
+
+# ---- render
+
+
+@cli.command(no_args_is_help=True)
+@click.argument("template")
+@click.argument("targets", nargs=-1)
+@click.option("-n", "--count", default=1, show_default=True,
+              help="How many upcoming meetings for the target 'next'.")
+@click.option("-C", "--calendar", help="Only consider this calendar.")
+@pass_app
+def render(app, template, targets, count, calendar):
+    """Apply a named TEMPLATE to meetings.
+
+    TARGETS are: next (the default), today, tomorrow, week, a date, or
+    EVENT references (giving their next occurrence).  Meetings for which
+    the template gives nothing are skipped, so "next" means the next
+    meeting the template applies to (e.g. the next one with a Zoom link).
+    See "admin templates" for the available templates.
+
+    \b
+    Examples:
+      timeless render zoom-url              # link for the next meeting
+      timeless render invite "group meeting"
+      xdg-open "$(timeless render join)"
+    """
+    occs = query.select(app.store, list(targets), app.now, app.tz, count=count,
+                        calendar=calendar, week_start=app.settings.week_start,
+                        keep=lambda occ: bool(app.render(template, occ).strip()))
+    for occ in occs:
+        app.echo(template, occ)
+
+
+# ---- sync
+
+
+@cli.command("sync")
+@click.argument("endpoints", nargs=-1)
+@click.option("-n", "--dry-run", is_flag=True, help="Report what would change only.")
+@click.option("--pull-only", is_flag=True, help="Only bring changes into the store.")
+@click.option("--push-only", is_flag=True, help="Only send the store out.")
+@pass_app
+def sync_cmd(app, endpoints, dry_run, pull_only, push_only):
+    """Synchronize the store with configured ENDPOINTS [default: all].
+
+    Endpoints are configured in the [endpoints.NAME] tables of the config
+    file.  See "admin endpoints".
+    """
+    if pull_only and push_only:
+        raise click.UsageError("give at most one of --pull-only and --push-only")
+    if not app.settings.endpoints:
+        raise click.ClickException("no endpoints configured")
+    reports = sync.run(app.store, app.settings, app.now, list(endpoints), dry_run=dry_run,
+                       pull=not push_only, push=not pull_only)
+    for rep in reports:
+        click.echo(("(dry run) " if dry_run else "") + rep.summary())
+        for note in rep.notes:
+            click.echo(f"  {note}")
+
+
+# ---- admin (expert and rarely used)
+
+
+@cli.group(cls=Group, context_settings=CONTEXT)
+def admin():
+    """Expert and rarely needed commands."""
+
+
+@admin.command()
+@pass_app
+def info(app):
+    """Show configuration, database and counts."""
+    s = app.settings
+    store_info = app.store.info()
+    click.echo(f"config:    {s.config_path or '(none)'}")
+    click.echo(f"database:  {s.database}")
+    click.echo(f"store id:  {store_info.get('store_id')}")
+    click.echo(f"timezone:  {s.timezone}")
+    click.echo(f"templates: {', '.join(str(d) for d in app.renderer.dirs)}")
+    click.echo(f"events:    {len(app.store.events())} ({len(app.store.events(deleted=True))} removed)")
+    click.echo(f"endpoints: {', '.join(s.endpoints) or '(none)'}")
+
+
+@admin.command()
+@click.argument("name", required=False)
+@pass_app
+def templates(app, name):
+    """List templates, or print the source of template NAME."""
+    if name:
+        click.echo(app.renderer.source(name).rstrip("\n"))
+        return
+    for tname in app.renderer.names():
+        click.echo(tname)
+
+
+@admin.command()
+@pass_app
+def endpoints(app):
+    """List endpoint types and configured endpoints."""
+    click.secho("types:", bold=True)
+    for name, cls in sorted(endpoint_types().items()):
+        dirs = "/".join(sorted(cls.directions))
+        click.echo(f"  {name:12} {dirs:10} {cls.description}")
+    click.secho("configured:", bold=True)
+    for name, cfg in app.settings.endpoints.items():
+        click.echo(f"  {name:12} type={cfg.get('type')} "
+                   f"direction={cfg.get('direction', 'default')}")
+
+
+@admin.command(no_args_is_help=True)
+@click.argument("events", nargs=-1, required=True)
+@pass_app
+def restore(app, events):
+    """Bring back removed EVENTS."""
+    for ref in events:
+        target = app.store.resolve(ref, deleted=True)
+        app.store.undelete(target.uid)
+        click.echo(f"restored {target.short} {target.title!r}")
+
+
+@admin.command()
+@pass_app
+def purge(app):
+    """Permanently drop removed events."""
+    click.echo(f"purged {app.store.purge()} events")
+
+
+@admin.command()
+@click.option("--deleted", is_flag=True, help="Dump removed events instead.")
+@pass_app
+def dump(app, deleted):
+    """Dump events as JSON."""
+    out = []
+    for event in app.store.events(deleted=deleted):
+        rec = asdict(event)
+        rec["start"] = event.start.isoformat()
+        rec["duration"] = int(event.duration.total_seconds())
+        rec["exdates"] = sorted(d.isoformat() for d in event.exdates)
+        out.append(rec)
+    click.echo(json.dumps(out, indent=2))
+
+
+def main():
+    cli()

@@ -1,0 +1,96 @@
+# timeless
+
+`timeless` is the kernel of a calendar management system: a Python
+module and command line tool that keep calendar entries in a central
+sqlite3 store and synchronize them with other forms of calendar
+information.
+
+- Add, change and remove entries, including repeating ones, and cancel or
+  move single occurrences of a repeating meeting.
+- Attach metadata: Zoom meeting id, passcode and join URL, Indico event
+  URL and password, or any `key=value` you like.
+- Show the next meeting, today's meetings or the week's.
+- Apply named templates to entries to produce, for example, Zoom join
+  links or meeting invitations.
+- Synchronize with endpoints.  Org-agenda files work now.  Google Calendar,
+  Indico and when2meet are planned, and new endpoint types can be added
+  as plugins.
+
+## Install
+
+`timeless` needs Python 3.12 or newer.  Install it with
+[uv](https://docs.astral.sh/uv/):
+
+```
+uv tool install git+https://github.com/brettviren/timeless
+timeless --help
+```
+
+To upgrade later, run `uv tool upgrade timeless`.
+
+To develop it:
+
+```
+git clone https://github.com/brettviren/timeless
+cd timeless
+uv sync
+uv run pytest
+uv run timeless --help
+```
+
+## Quick look
+
+```
+$ timeless add "Group meeting" "tue 14:00" -r weekly -z "https://zoom.us/j/123456789?pwd=AbC"
+$ timeless add "Dentist" "wed 10:00" -d 45m -l "Main St"
+$ timeless show week
+Tue 2026-12-22
+  14:00-15:00  Group meeting [zoom]  (afffcd01)
+Wed 2026-12-23
+  10:00-10:45  Dentist @ Main St  (b4213740)
+$ timeless render zoom-url
+https://zoom.us/j/123456789?pwd=AbC
+```
+
+## Commands
+
+| command    | purpose                                                  |
+|------------|----------------------------------------------------------|
+| `add`      | add an entry, optionally repeating                       |
+| `change`   | change an entry, or one occurrence of it with `--on`     |
+| `cancel`   | cancel single occurrences, or end a series with `--from` |
+| `remove`   | remove an entry entirely                                 |
+| `show`     | `next`, `day` (or `today`), `week`, `event`, `list`      |
+| `render`   | apply a named template to meetings                       |
+| `sync`     | synchronize with configured endpoints                    |
+| `admin`    | rarely used commands: `info`, `templates`, `endpoints`, `restore`, `purge`, `dump` |
+
+Every command has `-h`.  Name an event by the id prefix shown in
+listings or by any unique part of its title.
+
+## Configuration
+
+`timeless` reads `~/.config/timeless/config.toml` if it exists.  You can
+name another file with `-c` or `TIMELESS_CONFIG`.  The database defaults
+to `~/.local/share/timeless/timeless.db`.  You can change it with `--db`,
+`TIMELESS_DB` or `database = "..."` in the config file.
+
+```toml
+timezone = "America/New_York"
+week_start = "monday"
+
+[templates]
+standup = "{{ start.strftime('%H:%M') }} {{ title }} {{ m.url }}"
+
+[endpoints.agenda]
+type = "org"
+path = "~/org/timeless.org"
+direction = "push"
+```
+
+## How-tos
+
+- [Getting started](docs/howtos/getting-started.md)
+- [Repeating meetings, cancellations and moves](docs/howtos/repeating-meetings.md)
+- [Zoom and Indico links with templates](docs/howtos/meeting-links.md)
+- [Seeing meetings in org-agenda](docs/howtos/org-agenda.md)

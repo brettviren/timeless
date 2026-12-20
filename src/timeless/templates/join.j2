@@ -1,0 +1,2 @@
+{# The best way to join: zoom, else a generic url, else the Indico page. #}
+{% if meta.zoom.id or meta.zoom.url %}{% include 'zoom-url.j2' %}{% elif m.url %}{{ m.url }}{% elif meta.indico.url %}{{ meta.indico.url }}{% endif %}

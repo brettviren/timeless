@@ -1,0 +1,51 @@
+from click.testing import CliRunner
+
+from timeless.cli import cli
+
+
+def run(tmp_path, *args):
+    db = str(tmp_path / "cli.db")
+    result = CliRunner().invoke(cli, ["--db", db, "--now", "2026-12-21 09:00", *args])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_workflow(tmp_path):
+    run(tmp_path, "add", "Group meeting", "tue 14:00", "-r", "weekly",
+        "-z", "https://zoom.us/j/123?pwd=abc", "-i", "https://indico.example.org/event/7/")
+    run(tmp_path, "add", "Dentist", "wed 10:00", "-d", "45m")
+    out = run(tmp_path, "show", "next", "-n", "2")
+    assert "Group meeting" in out and "Dentist" in out
+    assert run(tmp_path, "render", "zoom-url").strip() == "https://zoom.us/j/123?pwd=abc"
+    assert "indico.example.org" in run(tmp_path, "render", "indico-url", "group")
+
+    run(tmp_path, "cancel", "group", "2026-12-22")
+    out = run(tmp_path, "show", "today", "tue")
+    assert "Group meeting" not in out
+    run(tmp_path, "change", "group", "--on", "2026-12-29", "-s", "2026-12-30 16:00")
+    out = run(tmp_path, "show", "week", "2026-12-28")
+    assert "Wed 2026-12-30" in out and "16:00-17:00  Group meeting" in out
+
+    run(tmp_path, "remove", "dentist")
+    assert "Dentist" not in run(tmp_path, "show", "list")
+    run(tmp_path, "admin", "restore", "dentist")
+    assert "Dentist" in run(tmp_path, "show", "list")
+
+
+def test_help_without_args(tmp_path):
+    for cmd in (["add"], ["change"], ["show"], ["render"], ["admin"]):
+        out = CliRunner().invoke(cli, ["--db", str(tmp_path / "x.db"), *cmd]).output
+        assert "Usage:" in out
+
+
+def test_errors_are_tidy(tmp_path):
+    result = CliRunner().invoke(cli, ["--db", str(tmp_path / "x.db"), "remove", "nothing"])
+    assert result.exit_code == 1
+    assert "no event matches" in result.output
+
+
+def test_render_next_skips_meetings_without_output(tmp_path):
+    run(tmp_path, "add", "Standup", "mon 9:30", "-d", "15m")
+    run(tmp_path, "add", "Zoom call", "mon 11:00", "-z", "555")
+    assert run(tmp_path, "render", "zoom-url").strip() == "https://zoom.us/j/555"
+    assert run(tmp_path, "render", "zoom-url", "standup").strip() == ""

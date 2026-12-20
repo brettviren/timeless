@@ -1,0 +1,1 @@
+{% if meta.zoom.url %}{{ meta.zoom.url }}{% elif meta.zoom.id %}https://{{ meta.zoom.domain or 'zoom.us' }}/j/{{ meta.zoom.id }}{% if meta.zoom.pwd %}?pwd={{ meta.zoom.pwd }}{% endif %}{% endif %}
