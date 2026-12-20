@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from . import recur
 from .meta import parse_indico, parse_zoom
 from .model import Event, new_uid
+from .rules import check_tag
 from .timeparse import check_tz, parse_duration, parse_time, parse_when
 
 
@@ -32,7 +33,8 @@ class Changes:
     rrule: str | None = None           # raw RRULE, overrides repeat
     location: str | None = None
     description: str | None = None
-    calendar: str | None = None
+    tags: list[str] = field(default_factory=list)
+    untag: list[str] = field(default_factory=list)
     zoom: str | None = None
     passcode: str | None = None
     url: str | None = None
@@ -68,7 +70,7 @@ def apply(event: Event, ch: Changes, now: datetime) -> Event:
     local_now = wall_now(now, event.tz)
     if ch.title is not None:
         event.title = ch.title
-    for name in ("location", "description", "calendar"):
+    for name in ("location", "description"):
         val = getattr(ch, name)
         if val is not None:
             setattr(event, name, val)
@@ -88,6 +90,11 @@ def apply(event: Event, ch: Changes, now: datetime) -> Event:
         event.rrule = _repetition(event, ch, local_now)
 
     _apply_meta(event, ch)
+    for tag in ch.untag:
+        if tag not in event.tags:
+            raise KeyError(f"{event.title!r} is not tagged {tag!r}")
+        event.tags.discard(tag)
+    event.tags.update(check_tag(t) for t in ch.tags)
     return event
 
 

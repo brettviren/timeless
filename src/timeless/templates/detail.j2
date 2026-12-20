@@ -10,8 +10,11 @@
 {% for c in cancelled %}
   cancelled: {{ c.strftime('%a %Y-%m-%d %H:%M') }}
 {% endfor %}
-{% if calendar != 'default' %}
-  calendar:  {{ calendar }}
+{% if tags %}
+  tags:      {{ tags|join(', ') }}
+{% endif %}
+{% if origin != 'cli' %}
+  from:      {{ origin }}
 {% endif %}
 {% if location %}
   location:  {{ location }}

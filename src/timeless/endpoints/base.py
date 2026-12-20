@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar
 
+from .. import rules
 from ..config import Settings
+from ..model import Event
 from ..store import Store
 
 
@@ -44,29 +46,71 @@ class SyncReport:
 class Endpoint:
     """Base class for calendar endpoints.
 
-    ``config`` is the endpoint's table from the config file.  Common keys:
-    type (required), direction (pull, push or both; default is the
-    type's ``default_direction``) and calendar (restrict to/assign this
-    store calendar).
+    ``config`` is the endpoint's table from the config file.  Keys common
+    to all endpoints:
+
+      type       the endpoint type (required)
+      direction  pull, push or both (default: the type's default_direction)
+      tags       list of tags given to events first pulled from here
+      push       rule selecting store events to push here (default: the
+                 type's default_push).  Events that came from this
+                 endpoint are always pushed back to it.
+      redact     rule selecting pushed events that are sent only as busy
+                 time: no title, details or metadata
+      redact_title  title of redacted events (default "Busy")
+
+    Routing policy: changes and deletions made at the endpoint are
+    pulled for events that came from it or were pushed to it in full.
+    Changes to redacted copies are ignored and a deleted redacted copy is
+    pushed again.
     """
 
     type_name: ClassVar[str] = ""
     description: ClassVar[str] = ""
     directions: ClassVar[frozenset[str]] = frozenset({"pull", "push"})
     default_direction: ClassVar[str] = "both"
+    default_push: ClassVar[str] = "true"
     implemented: ClassVar[bool] = True
 
     def __init__(self, name: str, config: dict, settings: Settings):
         self.name = name
         self.config = config
         self.settings = settings
-        self.calendar = config.get("calendar")
+        self.tags = {rules.check_tag(t) for t in config.get("tags", [])}
+        self.push_rule = rules.parse(config.get("push", self.default_push))
+        self.redact_rule = rules.parse(config.get("redact", "false"))
+        self.redact_title = config.get("redact_title", "Busy")
         direction = config.get("direction", self.default_direction)
         wanted = {"pull", "push"} if direction == "both" else {direction}
         if not wanted <= self.directions:
             raise EndpointError(f"endpoint {name!r} ({self.type_name}) "
                                 f"does not support direction {direction!r}")
         self.wanted = wanted
+
+    def outgoing(self, store: Store) -> list[tuple[Event, bool]]:
+        """Store events to push here, each with whether to redact it."""
+        parents = store.tag_parents()
+        out = []
+        for event in store.events():
+            tags = rules.effective_tags(event, parents)
+            mine = event.origin == self.name
+            if mine or self.push_rule.match(tags):
+                out.append((event, not mine and self.redact_rule.match(tags)))
+        return out
+
+    def adopt(self, event: Event) -> Event:
+        """Mark a newly pulled event as coming from here."""
+        event.origin = self.name
+        event.tags |= self.tags
+        return event
+
+    def authorize(self):
+        """Interactively obtain any credentials the endpoint needs."""
+        raise EndpointError(f"{self.type_name} endpoints need no authorization")
+
+    def remote_info(self) -> list[str]:
+        """Lines describing what the endpoint can see remotely."""
+        raise EndpointError(f"{self.type_name} endpoints have no remote information")
 
     def pull(self, store: Store, now: datetime, dry_run: bool = False) -> SyncReport:
         raise EndpointError(f"{self.type_name} endpoints can not pull")

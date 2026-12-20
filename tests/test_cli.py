@@ -49,3 +49,18 @@ def test_render_next_skips_meetings_without_output(tmp_path):
     run(tmp_path, "add", "Zoom call", "mon 11:00", "-z", "555")
     assert run(tmp_path, "render", "zoom-url").strip() == "https://zoom.us/j/555"
     assert run(tmp_path, "render", "zoom-url", "standup").strip() == ""
+
+
+def test_tags(tmp_path):
+    run(tmp_path, "add", "DUNE call", "tue 9:00", "-T", "dune")
+    run(tmp_path, "add", "Doctor", "tue 11:00", "-T", "personal", "-T", "private")
+    run(tmp_path, "tag", "nest", "dune", "work")
+    assert "DUNE call" in run(tmp_path, "show", "-w", "work", "week")
+    assert "Doctor" not in run(tmp_path, "show", "-w", "work", "week")
+    out = run(tmp_path, "tag", "check", "not work")
+    assert "Doctor" in out and "DUNE" not in out
+    run(tmp_path, "tag", "remove", "doctor", "private")
+    run(tmp_path, "change", "doctor", "--untag", "personal", "-T", "health")
+    assert "tags:      health" in run(tmp_path, "show", "event", "doctor")
+    assert run(tmp_path, "tag", "list").splitlines() == [
+        "health (1)", "work (0)", "  dune (1)"]

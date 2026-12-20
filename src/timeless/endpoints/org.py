@@ -16,7 +16,7 @@ description and metadata are taken back; their times are kept.
 Config keys:
   path       the org file (required)
   direction  pull, push or both (default both)
-  calendar   only push this calendar; assign pulled events to it
+  push, redact, tags   routing, see Endpoint in base.py
   timezone   zone of org timestamps (default: the timeless timezone)
   horizon    days ahead to expand complex repetition (default 90)
   past       days back to expand complex repetition (default 7)
@@ -35,7 +35,8 @@ from ..store import Store
 from .base import Endpoint, EndpointError, SyncReport
 
 DAYNAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-RESERVED = {"TIMELESS_UID", "TIMELESS_TZ", "TIMELESS_RRULE", "TIMELESS_EXPANDED", "LOCATION"}
+RESERVED = {"TIMELESS_UID", "TIMELESS_TZ", "TIMELESS_RRULE", "TIMELESS_EXPANDED",
+            "TIMELESS_TAGS", "LOCATION"}
 REPEAT_UNITS = {"DAILY": "d", "WEEKLY": "w", "MONTHLY": "m", "YEARLY": "y"}
 TODO_WORDS = {"TODO", "DONE", "NEXT", "WAITING", "HOLD", "CANCELED", "CANCELLED"}
 
@@ -112,20 +113,28 @@ def org_repeater(event: Event, tz: str) -> str | None:
     return f"+{parts.get('INTERVAL', '1')}{REPEAT_UNITS[parts['FREQ']]}"
 
 
-def render_entry(event: Event, tz: str, start: datetime, end: datetime) -> str:
-    """The org text for one event; complex rules expand in [start, end)."""
+def render_entry(event: Event, tz: str, start: datetime, end: datetime,
+                 redact: str | None = None) -> str:
+    """The org text for one event; complex rules expand in [start, end).
+
+    If redact is given it is the title shown in place of all details.
+    """
     zone = ZoneInfo(tz)
     props = {"TIMELESS_UID": event.uid}
-    if event.location:
+    if redact:
+        pass
+    elif event.location:
         props["LOCATION"] = event.location
-    if event.tz != tz:
+    if event.tz != tz and not redact:
         props["TIMELESS_TZ"] = event.tz
     repeat = org_repeater(event, tz)
-    if event.rrule:
+    if event.rrule and not redact:
         props["TIMELESS_RRULE"] = event.rrule
-        if not repeat:
-            props["TIMELESS_EXPANDED"] = "t"
-    for key, val in event.meta.items():
+    if event.rrule and not repeat:
+        props["TIMELESS_EXPANDED"] = "t"
+    if event.tags and not redact:
+        props["TIMELESS_TAGS"] = " ".join(sorted(event.tags))
+    for key, val in ({} if redact else event.meta).items():
         props[key] = " ".join(val.split())
 
     if event.rrule and not repeat:
@@ -138,11 +147,11 @@ def render_entry(event: Event, tz: str, start: datetime, end: datetime) -> str:
         e = occ.end.astimezone(zone).replace(tzinfo=None)
         stamps.append(org_stamp(s, e, event.all_day, repeat or ""))
 
-    lines = [f"* {event.title}", ":PROPERTIES:"]
+    lines = [f"* {redact or event.title}", ":PROPERTIES:"]
     lines += [f":{k}: {v}" for k, v in props.items()]
     lines.append(":END:")
     lines += stamps
-    if event.description:
+    if event.description and not redact:
         lines.append(event.description.rstrip())
     return "\n".join(lines)
 
@@ -253,11 +262,13 @@ class OrgEndpoint(Endpoint):
         report = SyncReport(self.name, "push")
         old = {ln.uid: ln for ln in store.links(self.name)}
         start, end = now - self.past, now + self.horizon
-        blocks, written = [], {}
-        for event in store.events(calendar=self.calendar):
-            block = render_entry(event, self.tz, start, end)
+        blocks, written, modes = [], {}, {}
+        for event, redacted in self.outgoing(store):
+            block = render_entry(event, self.tz, start, end,
+                                 self.redact_title if redacted else None)
             blocks.append(block)
             written[event.uid] = etag(block)
+            modes[event.uid] = "redacted" if redacted else ""
             link = old.get(event.uid)
             if link is None:
                 report.created.append(event.uid)
@@ -273,7 +284,7 @@ class OrgEndpoint(Endpoint):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(header + "\n\n".join(blocks) + "\n")
         for uid, tag in written.items():
-            store.set_link(self.name, uid, uid, tag)
+            store.set_link(self.name, uid, uid, tag, mode=modes[uid])
         for uid in report.deleted:
             store.drop_link(self.name, uid)
         return report
@@ -295,6 +306,9 @@ class OrgEndpoint(Endpoint):
             if link and link.etag == entry.etag:
                 report.unchanged += 1
                 continue
+            if link and link.mode == "redacted":
+                report.notes.append(f"ignoring changes to redacted copy {entry.title!r}")
+                continue
             uid = link.uid if link else entry.props.get("TIMELESS_UID")
             event = store.get(uid) if uid else None
             if event and event.deleted:
@@ -310,7 +324,7 @@ class OrgEndpoint(Endpoint):
                 store.save(event)
                 store.set_link(self.name, event.uid, rid, entry.etag)
         for rid, link in links.items():
-            if rid in seen:
+            if rid in seen or link.mode == "redacted":
                 continue
             event = store.get(link.uid)
             if event and not event.deleted:
@@ -324,10 +338,12 @@ class OrgEndpoint(Endpoint):
     def _merge(self, entry: OrgEntry, event: Event | None, uid: str | None) -> Event:
         """Fold an org entry into an existing event or make a new one."""
         if event is None:
-            event = Event(title=entry.title, start=datetime.min, tz=self.tz,
-                          calendar=self.calendar or "default", origin=f"org:{self.name}")
+            event = self.adopt(Event(title=entry.title, start=datetime.min, tz=self.tz))
             if uid:
                 event.uid = uid
+        if "TIMELESS_TAGS" in entry.props:
+            event.tags = set(entry.props["TIMELESS_TAGS"].split()) | (
+                self.tags if event.origin == self.name else set())
         event.title = entry.title
         event.location = entry.props.get("LOCATION", "")
         event.description = entry.body

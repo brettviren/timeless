@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import recur
+from . import recur, rules
 from .model import Event, Occurrence
 from .store import Store
 from .timeparse import parse_when
@@ -64,6 +64,15 @@ def by_day(occs: list[Occurrence], tz: str, start: datetime,
         day += timedelta(days=1)
 
 
+def filtered(store: Store, where: str | None = None) -> list[Event]:
+    """Events matching a tag rule (all if where is None)."""
+    events = store.events()
+    if where is None:
+        return events
+    match = rules.matcher(where, store.tag_parents())
+    return [e for e in events if match(e)]
+
+
 def next_of(event: Event, now: datetime) -> Occurrence:
     """The event's next (or current) occurrence, else its first one."""
     found = upcoming([event], now)
@@ -71,7 +80,7 @@ def next_of(event: Event, now: datetime) -> Occurrence:
 
 
 def select(store: Store, targets: list[str], now: datetime, tz: str, count: int = 1,
-           calendar: str | None = None, week_start: int = 0,
+           where: str | None = None, week_start: int = 0,
            keep: Callable[[Occurrence], bool] | None = None) -> list[Occurrence]:
     """Occurrences named by targets.
 
@@ -79,7 +88,7 @@ def select(store: Store, targets: list[str], now: datetime, tz: str, count: int 
     reference (uid prefix or title) which selects its next occurrence.
     With "next", only occurrences passing keep() are counted.
     """
-    events = store.events(calendar=calendar)
+    events = filtered(store, where)
     local_now = now.astimezone(ZoneInfo(tz)).replace(tzinfo=None)
     out: list[Occurrence] = []
     for target in targets or ["next"]:

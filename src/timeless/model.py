@@ -1,5 +1,7 @@
 """Core data model: events (possibly recurring) and their occurrences."""
 
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -30,14 +32,14 @@ class Event:
     rrule: str | None = None
     location: str = ""
     description: str = ""
-    calendar: str = "default"
+    tags: set[str] = field(default_factory=set)
     meta: dict[str, str] = field(default_factory=dict)
     exdates: set[datetime] = field(default_factory=set)
     uid: str = field(default_factory=new_uid)
     created: str = ""
     updated: str = ""
     deleted: bool = False
-    origin: str = ""
+    origin: str = "cli"
 
     @property
     def short(self) -> str:
@@ -54,6 +56,14 @@ class Event:
     @property
     def recurring(self) -> bool:
         return bool(self.rrule)
+
+    def content_hash(self) -> str:
+        """A digest of everything an endpoint might send out."""
+        data = [self.title, self.start.isoformat(), self.tz,
+                int(self.duration.total_seconds()), self.all_day, self.rrule or "",
+                sorted(d.isoformat() for d in self.exdates), self.location,
+                self.description, sorted(self.meta.items()), sorted(self.tags)]
+        return hashlib.sha1(json.dumps(data).encode()).hexdigest()
 
 
 @dataclass(frozen=True)

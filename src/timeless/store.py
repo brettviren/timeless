@@ -1,9 +1,14 @@
 """The sqlite3 store of events.
 
-The store is the hub between which calendar endpoints synchronize.  To
-prepare for synchronizing stores across accounts, events are identified by
-globally unique ids, carry created/updated stamps and are removed by
-marking them deleted (a tombstone) rather than by dropping rows.
+The store is the hub between which calendar endpoints synchronize.  It
+holds the union of events from all endpoints.  Each event records its
+origin ("cli" or the endpoint it was first pulled from) and carries tags
+that rules use to route events to endpoints.
+
+To prepare for synchronizing stores across accounts, events are
+identified by globally unique ids, carry created/updated stamps and are
+removed by marking them deleted (a tombstone) rather than by dropping
+rows.
 """
 
 import sqlite3
@@ -13,8 +18,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .model import Event
+from .rules import check_tag, would_cycle
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS info (
@@ -31,11 +37,11 @@ CREATE TABLE IF NOT EXISTS events (
     rrule TEXT,
     location TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
-    calendar TEXT NOT NULL DEFAULT 'default',
+    calendar TEXT NOT NULL DEFAULT 'default',   -- unused since schema 2
     created TEXT NOT NULL,
     updated TEXT NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0,
-    origin TEXT NOT NULL DEFAULT ''
+    origin TEXT NOT NULL DEFAULT 'cli'
 );
 CREATE TABLE IF NOT EXISTS exdates (
     uid TEXT NOT NULL REFERENCES events(uid) ON DELETE CASCADE,
@@ -48,14 +54,32 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL,
     PRIMARY KEY (uid, key)
 );
+CREATE TABLE IF NOT EXISTS event_tags (
+    uid TEXT NOT NULL REFERENCES events(uid) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (uid, tag)
+);
+CREATE TABLE IF NOT EXISTS tag_parents (
+    tag TEXT NOT NULL,               -- tag "tag" is itself tagged "parent"
+    parent TEXT NOT NULL,
+    PRIMARY KEY (tag, parent)
+);
 CREATE TABLE IF NOT EXISTS links (
     endpoint TEXT NOT NULL,          -- configured endpoint name
     uid TEXT NOT NULL,
     remote_id TEXT NOT NULL,         -- the endpoint's id for the entry
-    etag TEXT NOT NULL DEFAULT '',   -- endpoint-defined change detector
+    etag TEXT NOT NULL DEFAULT '',   -- remote change detector
     synced TEXT NOT NULL,
+    hash TEXT NOT NULL DEFAULT '',   -- Event.content_hash() when last synced
+    mode TEXT NOT NULL DEFAULT '',   -- how it was sent, e.g. "redacted"
     PRIMARY KEY (endpoint, uid),
     UNIQUE (endpoint, remote_id)
+);
+CREATE TABLE IF NOT EXISTS endpoint_state (
+    endpoint TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (endpoint, key)
 );
 """
 
@@ -71,6 +95,8 @@ class Link:
     remote_id: str
     etag: str
     synced: str
+    hash: str = ""
+    mode: str = ""
 
 
 class Store:
@@ -84,11 +110,25 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
+        self._migrate()
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO info VALUES ('schema', ?)",
-                            (str(SCHEMA_VERSION),))
             self.db.execute("INSERT OR IGNORE INTO info VALUES ('store_id', ?)",
                             (uuid.uuid4().hex,))
+
+    def _migrate(self):
+        row = self.db.execute("SELECT value FROM info WHERE key='schema'").fetchone()
+        version = int(row[0]) if row else SCHEMA_VERSION
+        with self.db:
+            if version < 2:
+                cols = {r[1] for r in self.db.execute("PRAGMA table_info(links)")}
+                for col in ("hash", "mode"):
+                    if col not in cols:
+                        self.db.execute(f"ALTER TABLE links ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                self.db.execute("INSERT OR IGNORE INTO event_tags SELECT uid, calendar "
+                                "FROM events WHERE calendar != 'default'")
+                self.db.execute("UPDATE events SET origin='cli' WHERE origin=''")
+            self.db.execute("INSERT OR REPLACE INTO info VALUES ('schema', ?)",
+                            (str(SCHEMA_VERSION),))
 
     def close(self):
         self.db.close()
@@ -105,37 +145,39 @@ class Store:
     # events
 
     def save(self, event: Event) -> Event:
-        """Insert or replace an event with its meta and exdates."""
+        """Insert or replace an event with its meta, tags and exdates."""
+        for tag in event.tags:
+            check_tag(tag)
         now = utcnow()
         event.created = event.created or now
         event.updated = now
+        uid = event.uid
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO events VALUES "
                 "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (event.uid, event.title, event.start.isoformat(), event.tz,
+                (uid, event.title, event.start.isoformat(), event.tz,
                  int(event.duration.total_seconds()), int(event.all_day),
-                 event.rrule, event.location, event.description, event.calendar,
-                 event.created, event.updated, int(event.deleted), event.origin))
-            self.db.execute("DELETE FROM meta WHERE uid=?", (event.uid,))
-            self.db.executemany("INSERT INTO meta VALUES (?,?,?)",
-                                [(event.uid, k, v) for k, v in event.meta.items()])
-            self.db.execute("DELETE FROM exdates WHERE uid=?", (event.uid,))
-            self.db.executemany("INSERT INTO exdates VALUES (?,?)",
-                                [(event.uid, d.isoformat()) for d in event.exdates])
+                 event.rrule, event.location, event.description, "default",
+                 event.created, event.updated, int(event.deleted), event.origin or "cli"))
+            for table, rows in (
+                ("meta", [(uid, k, v) for k, v in event.meta.items()]),
+                ("exdates", [(uid, d.isoformat()) for d in event.exdates]),
+                ("event_tags", [(uid, t) for t in event.tags]),
+            ):
+                self.db.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
+                if rows:
+                    marks = ",".join("?" * len(rows[0]))
+                    self.db.executemany(f"INSERT INTO {table} VALUES ({marks})", rows)
         return event
 
     def get(self, uid: str) -> Event | None:
         found = self._load("WHERE uid=?", (uid,))
         return found[0] if found else None
 
-    def events(self, calendar: str | None = None, deleted: bool = False) -> list[Event]:
-        """All events, optionally of one calendar, excluding tombstones."""
-        where, args = ["deleted=?"], [int(deleted)]
-        if calendar:
-            where.append("calendar=?")
-            args.append(calendar)
-        return self._load("WHERE " + " AND ".join(where), tuple(args))
+    def events(self, deleted: bool = False) -> list[Event]:
+        """All events, excluding (or only) tombstones."""
+        return self._load("WHERE deleted=?", (int(deleted),))
 
     def _load(self, where: str, args: tuple) -> list[Event]:
         rows = self.db.execute(f"SELECT * FROM events {where} ORDER BY start", args).fetchall()
@@ -149,11 +191,14 @@ class Store:
         exdates: dict[str, set] = {u: set() for u in uids}
         for r in self.db.execute(f"SELECT * FROM exdates WHERE uid IN ({marks})", uids):
             exdates[r["uid"]].add(datetime.fromisoformat(r["start"]))
+        tags: dict[str, set] = {u: set() for u in uids}
+        for r in self.db.execute(f"SELECT * FROM event_tags WHERE uid IN ({marks})", uids):
+            tags[r["uid"]].add(r["tag"])
         return [
             Event(uid=r["uid"], title=r["title"], start=datetime.fromisoformat(r["start"]),
                   tz=r["tz"], duration=timedelta(seconds=r["duration"]),
                   all_day=bool(r["all_day"]), rrule=r["rrule"], location=r["location"],
-                  description=r["description"], calendar=r["calendar"],
+                  description=r["description"], tags=tags[r["uid"]],
                   meta=meta[r["uid"]], exdates=exdates[r["uid"]], created=r["created"],
                   updated=r["updated"], deleted=bool(r["deleted"]), origin=r["origin"])
             for r in rows
@@ -202,19 +247,73 @@ class Store:
             self.db.execute("DELETE FROM links WHERE uid NOT IN (SELECT uid FROM events)")
         return cur.rowcount
 
-    # endpoint links
+    # tags
+
+    def tag_parents(self) -> dict[str, set[str]]:
+        """The tag hierarchy: tag -> the tags it is tagged with."""
+        out: dict[str, set[str]] = {}
+        for r in self.db.execute("SELECT * FROM tag_parents"):
+            out.setdefault(r["tag"], set()).add(r["parent"])
+        return out
+
+    def nest_tag(self, tag: str, parent: str):
+        """Tag the tag "tag" with "parent"."""
+        check_tag(tag), check_tag(parent)
+        if would_cycle(tag, parent, self.tag_parents()):
+            raise ValueError(f"tagging {tag!r} with {parent!r} would make a cycle")
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO tag_parents VALUES (?,?)", (tag, parent))
+
+    def unnest_tag(self, tag: str, parent: str):
+        with self.db:
+            cur = self.db.execute("DELETE FROM tag_parents WHERE tag=? AND parent=?",
+                                  (tag, parent))
+        if not cur.rowcount:
+            raise LookupError(f"{tag!r} is not tagged {parent!r}")
+
+    def tag_counts(self) -> dict[str, int]:
+        """Every known tag (on events or in the hierarchy) with its event count."""
+        counts = {r[0]: r[1] for r in self.db.execute(
+            "SELECT tag, count(*) FROM event_tags JOIN events USING (uid) "
+            "WHERE deleted=0 GROUP BY tag")}
+        for r in self.db.execute("SELECT tag, parent FROM tag_parents"):
+            counts.setdefault(r[0], 0)
+            counts.setdefault(r[1], 0)
+        return counts
+
+    # endpoint links and state
 
     def links(self, endpoint: str) -> list[Link]:
         rows = self.db.execute("SELECT * FROM links WHERE endpoint=?", (endpoint,))
         return [Link(**dict(r)) for r in rows]
 
-    def set_link(self, endpoint: str, uid: str, remote_id: str, etag: str = ""):
+    def link_by_remote(self, endpoint: str, remote_id: str) -> Link | None:
+        row = self.db.execute("SELECT * FROM links WHERE endpoint=? AND remote_id=?",
+                              (endpoint, remote_id)).fetchone()
+        return Link(**dict(row)) if row else None
+
+    def set_link(self, endpoint: str, uid: str, remote_id: str, etag: str = "",
+                 hash: str = "", mode: str = ""):
         with self.db:
             self.db.execute("DELETE FROM links WHERE endpoint=? AND (uid=? OR remote_id=?)",
                             (endpoint, uid, remote_id))
-            self.db.execute("INSERT INTO links VALUES (?,?,?,?,?)",
-                            (endpoint, uid, remote_id, etag, utcnow()))
+            self.db.execute("INSERT INTO links VALUES (?,?,?,?,?,?,?)",
+                            (endpoint, uid, remote_id, etag, utcnow(), hash, mode))
 
     def drop_link(self, endpoint: str, uid: str):
         with self.db:
             self.db.execute("DELETE FROM links WHERE endpoint=? AND uid=?", (endpoint, uid))
+
+    def get_state(self, endpoint: str, key: str) -> str | None:
+        row = self.db.execute("SELECT value FROM endpoint_state WHERE endpoint=? AND key=?",
+                              (endpoint, key)).fetchone()
+        return row[0] if row else None
+
+    def set_state(self, endpoint: str, key: str, value: str | None):
+        with self.db:
+            if value is None:
+                self.db.execute("DELETE FROM endpoint_state WHERE endpoint=? AND key=?",
+                                (endpoint, key))
+            else:
+                self.db.execute("INSERT OR REPLACE INTO endpoint_state VALUES (?,?,?)",
+                                (endpoint, key, value))

@@ -87,3 +87,32 @@ def test_pull_only_never_writes(store, now, tmp_path):
     assert (tmp_path / "a.org").read_text() == "* Thing\n<2026-12-22 Tue 10:00>\n"
     assert store.resolve("thing").start == datetime(2026, 12, 22, 10)
     assert OrgEndpoint("org", s.endpoints["org"], s).wanted == {"pull"}
+
+
+def test_routing_and_redaction(store, now, tmp_path):
+    s = settings(tmp_path, push="work or personal", redact="personal", tags=["org"])
+    store.nest_tag("dune", "work")
+    store.save(Event(title="DUNE call", start=datetime(2026, 12, 22, 9), tz=TZ, tags={"dune"}))
+    store.save(Event(title="Doctor", start=datetime(2026, 12, 22, 11), tz=TZ,
+                     tags={"personal"}, location="Clinic"))
+    store.save(Event(title="Untagged", start=datetime(2026, 12, 22, 13), tz=TZ))
+    run(store, s, now)
+    text = (tmp_path / "a.org").read_text()
+    assert "* DUNE call" in text and "TIMELESS_TAGS: dune" in text
+    assert "Doctor" not in text and "Clinic" not in text and "* Busy" in text
+    assert "Untagged" not in text
+
+    # edits to a redacted copy are ignored; deleting it just re-creates it
+    (tmp_path / "a.org").write_text(text.replace("* Busy", "* Hacked"))
+    pull, push = run(store, s, now)
+    assert store.resolve("doctor").title == "Doctor"
+    assert any("redacted" in n for n in pull.notes)
+    assert "* Busy" in (tmp_path / "a.org").read_text()
+
+    # a new heading is adopted: origin and endpoint tags
+    with open(tmp_path / "a.org", "a") as f:
+        f.write("\n* From org\n<2026-12-23 Wed 10:00>\n")
+    run(store, s, now)
+    ev = store.resolve("from org")
+    assert ev.origin == "org" and ev.tags == {"org"}
+    assert "From org" in (tmp_path / "a.org").read_text()  # origin is always pushed back

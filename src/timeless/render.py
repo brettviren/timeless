@@ -61,7 +61,8 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None) -> d
         all_day=ev.all_day, recurring=ev.recurring, rrule=ev.rrule or "",
         repeats=recur.describe(ev.rrule),
         cancelled=sorted(ev.exdates),
-        location=ev.location, description=ev.description, calendar=ev.calendar,
+        location=ev.location, description=ev.description, tags=sorted(ev.tags),
+        origin=ev.origin,
         meta=nest(ev.meta), m=dict(ev.meta), event=ev,
         now=(now or datetime.now(zone)).astimezone(zone),
     )

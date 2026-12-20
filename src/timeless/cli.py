@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import click
 
-from . import edit, query, sync
+from . import edit, query, rules, sync
 from .config import Settings, load_settings
 from .endpoints import EndpointError, endpoint_types
 from .meta import parse_assignments
@@ -115,7 +115,8 @@ def event_options(changing: bool):
             click.option("--rrule", help="A raw RFC 5545 RRULE (expert)."),
             click.option("-l", "--location", help="Where it happens."),
             click.option("--description", help="Free text notes."),
-            click.option("-C", "--calendar", help="Calendar name [default: default]."),
+            click.option("-T", "--tag", "tags", multiple=True,
+                         help="Add a tag (repeatable)."),
             click.option("-z", "--zoom", help="Zoom meeting id or join URL."),
             click.option("-p", "--passcode", help="Zoom passcode."),
             click.option("-u", "--url", help="URL of an agenda or meeting page."),
@@ -130,6 +131,8 @@ def event_options(changing: bool):
                 click.option("-s", "--start", help="New start date/time."),
                 click.option("--unset", multiple=True, metavar="KEY",
                              help="Remove metadata KEY (and KEY.*) (repeatable)."),
+                click.option("--untag", multiple=True, metavar="TAG",
+                             help="Remove a tag (repeatable)."),
             ]
         for opt in reversed(opts):
             func = opt(func)
@@ -142,7 +145,9 @@ def make_changes(opts: dict) -> edit.Changes:
     zone = opts.pop("zone", None)
     meta = parse_assignments(opts.pop("meta", ()))
     unset = list(opts.pop("unset", ()))
-    return edit.Changes(**opts, tz=zone, meta=meta, unset=unset,
+    tags = list(opts.pop("tags", ()))
+    untag = list(opts.pop("untag", ()))
+    return edit.Changes(**opts, tz=zone, meta=meta, unset=unset, tags=tags, untag=untag,
                         byday=byday.split(",") if byday else None)
 
 
@@ -157,7 +162,7 @@ def add(app, title, start, **opts):
     \b
     Examples:
       timeless add "Dentist" "2027-01-05 15:00" -d 45m -l "Main St"
-      timeless add "Group meeting" "tue 14:00" -r weekly -z https://zoom.us/j/123?pwd=x
+      timeless add "Group meeting" "tue 14:00" -r weekly -T work -z https://zoom.us/j/123?pwd=x
       timeless add "Vacation" 2027-02-01 -e 2027-02-05
     """
     event = edit.create(title, make_changes(dict(opts, start=start)), app.now, app.tz)
@@ -248,16 +253,17 @@ def remove(app, events):
 
 @cli.group(cls=Group, context_settings=CONTEXT)
 @click.option("-t", "--template", help="Format entries with this template.")
-@click.option("-C", "--calendar", help="Only show this calendar.")
+@click.option("-w", "--where", metavar="RULE",
+              help='Only events matching a tag rule, e.g. "work and not travel".')
 @click.pass_context
-def show(ctx, template, calendar):
+def show(ctx, template, where):
     """Show upcoming meetings, a day, a week or event details."""
     ctx.meta["template"] = template
-    ctx.meta["calendar"] = calendar
+    ctx.meta["where"] = where
 
 
 def _events(app):
-    return app.store.events(calendar=click.get_current_context().meta["calendar"])
+    return query.filtered(app.store, click.get_current_context().meta["where"])
 
 
 def _template(default):
@@ -341,9 +347,9 @@ def show_list(app):
 @click.argument("targets", nargs=-1)
 @click.option("-n", "--count", default=1, show_default=True,
               help="How many upcoming meetings for the target 'next'.")
-@click.option("-C", "--calendar", help="Only consider this calendar.")
+@click.option("-w", "--where", metavar="RULE", help="Only events matching a tag rule.")
 @pass_app
-def render(app, template, targets, count, calendar):
+def render(app, template, targets, count, where):
     """Apply a named TEMPLATE to meetings.
 
     TARGETS are: next (the default), today, tomorrow, week, a date, or
@@ -359,10 +365,90 @@ def render(app, template, targets, count, calendar):
       xdg-open "$(timeless render join)"
     """
     occs = query.select(app.store, list(targets), app.now, app.tz, count=count,
-                        calendar=calendar, week_start=app.settings.week_start,
+                        where=where, week_start=app.settings.week_start,
                         keep=lambda occ: bool(app.render(template, occ).strip()))
     for occ in occs:
         app.echo(template, occ)
+
+
+# ---- tag
+
+
+@cli.group(cls=Group, context_settings=CONTEXT)
+def tag():
+    """Tag events and build a hierarchy of tags.
+
+    Tags route events to endpoints and filter listings (see "show -w").
+    A tag may itself be tagged: after "tag nest dune work", every event
+    tagged dune also counts as tagged work.
+    """
+
+
+@tag.command("add", no_args_is_help=True)
+@click.argument("event")
+@click.argument("tags", nargs=-1, required=True)
+@pass_app
+def tag_add(app, event, tags):
+    """Add TAGS to EVENT."""
+    target = app.store.resolve(event)
+    edit.apply(target, edit.Changes(tags=list(tags)), app.now)
+    app.store.save(target)
+    click.echo(f"{target.short} {target.title!r}: {' '.join(sorted(target.tags))}")
+
+
+@tag.command("remove", no_args_is_help=True)
+@click.argument("event")
+@click.argument("tags", nargs=-1, required=True)
+@pass_app
+def tag_remove(app, event, tags):
+    """Remove TAGS from EVENT."""
+    target = app.store.resolve(event)
+    edit.apply(target, edit.Changes(untag=list(tags)), app.now)
+    app.store.save(target)
+    click.echo(f"{target.short} {target.title!r}: {' '.join(sorted(target.tags))}")
+
+
+@tag.command("nest", no_args_is_help=True)
+@click.argument("child")
+@click.argument("parents", nargs=-1, required=True)
+@pass_app
+def tag_nest(app, child, parents):
+    """Tag the tag CHILD with PARENTS."""
+    for parent in parents:
+        app.store.nest_tag(child, parent)
+
+
+@tag.command("unnest", no_args_is_help=True)
+@click.argument("child")
+@click.argument("parents", nargs=-1, required=True)
+@pass_app
+def tag_unnest(app, child, parents):
+    """Remove PARENTS from the tag CHILD."""
+    for parent in parents:
+        app.store.unnest_tag(child, parent)
+
+
+@tag.command("list")
+@pass_app
+def tag_list(app):
+    """Show the tag hierarchy with event counts."""
+    for line in rules.tree(app.store.tag_counts(), app.store.tag_parents()):
+        click.echo(line)
+
+
+@tag.command("check", no_args_is_help=True)
+@click.argument("rule")
+@pass_app
+def tag_check(app, rule):
+    """List the events matching a tag RULE.
+
+    \b
+    Examples:
+      timeless tag check "work and not private"
+      timeless tag check "from:gwork | proj-*"
+    """
+    for event in query.filtered(app.store, rule):
+        click.echo(app.render("brief", event))
 
 
 # ---- sync
