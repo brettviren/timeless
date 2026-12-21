@@ -169,3 +169,25 @@ def test_store_delete_and_local_edit(store, now, settings, remotes):
     store.delete(ev.uid)
     run(store, settings, now)
     assert work.by_uid(ev.uid) is None
+
+
+def test_reset_to_another_account(store, now, settings, remotes):
+    old = remotes["gwork"]
+    old.remote_add(summary="Old account meeting",
+                   start={"dateTime": "2026-12-22T14:00:00-05:00", "timeZone": TZ},
+                   end={"dateTime": "2026-12-22T15:00:00-05:00", "timeZone": TZ})
+    store.save(Event(title="DUNE call", start=datetime(2026, 12, 22, 9), tz=TZ,
+                     tags={"work"}))
+    run(store, settings, now, ["gwork"])
+    assert old.by_uid(store.resolve("dune").uid)
+
+    # gwork now points at another account
+    new = remotes["gwork"] = FakeGoogle()
+    new.remote_add(summary="New account meeting",
+                   start={"dateTime": "2026-12-23T10:00:00-05:00", "timeZone": TZ},
+                   end={"dateTime": "2026-12-23T11:00:00-05:00", "timeZone": TZ})
+    store.forget_endpoint("gwork")
+    run(store, settings, now, ["gwork"])
+    titles = {e.title for e in store.events()}
+    assert titles == {"New account meeting", "DUNE call"}
+    assert new.by_uid(store.resolve("dune").uid)

@@ -72,7 +72,7 @@ https://zoom.us/j/123456789?pwd=AbC
 | `import`   | import an Indico event by URL                            |
 | `poll`     | `show` a when2meet poll, `fill` in your availability     |
 | `sync`     | synchronize with configured endpoints                    |
-| `admin`    | rarely used commands: `info`, `templates`, `endpoints`, `auth`, `remote`, `restore`, `purge`, `dump` |
+| `admin`    | rarely used commands: `info`, `templates`, `endpoints`, `auth`, `remote`, `reset`, `restore`, `purge`, `dump` |
 
 Every command has `-h`.  Name an event by the id prefix shown in
 listings or by any unique part of its title.

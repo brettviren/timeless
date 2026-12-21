@@ -146,8 +146,19 @@ they came from (`from: gcal` in `show event`) and get the endpoint's
 timeless remembers, per endpoint, where the last sync left off and
 which Google events it has seen.  If you point an endpoint at a
 different Google account or calendar, a sync then does nothing or the
-wrong thing.  Give the endpoint a new name instead, or start a fresh
-database (`--db`).
+wrong thing.  Reset the endpoint first:
+
+```
+timeless admin reset gcal -n   # shows what would be forgotten
+timeless admin reset gcal
+timeless sync gcal
+```
+
+The reset permanently deletes the events that came from that endpoint,
+with any tags or changes you made to them in timeless, and forgets
+the endpoint's sync state.  Nothing in Google is touched.  The next
+sync then pulls everything from the new calendar.  Back up the
+database file first if in doubt.
 
 ## Sending timeless events to Google
 

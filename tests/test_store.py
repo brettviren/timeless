@@ -57,3 +57,20 @@ def test_links(store):
     assert (link.remote_id, link.etag) == ("r2", "e2")
     store.drop_link("org", ev.uid)
     assert store.links("org") == []
+
+
+def test_forget_endpoint(store):
+    mine = make(store, "From gcal", origin="gcal")
+    other = make(store, "From cli")
+    gone = make(store, "Removed from gcal", origin="gcal")
+    store.delete(gone.uid)
+    store.set_link("gcal", mine.uid, "r1")
+    store.set_link("gcal", other.uid, "r2")
+    store.set_link("org", mine.uid, "o1")
+    store.set_state("gcal", "sync_token", "t")
+    assert store.endpoint_usage("gcal") == {"links": 2, "events": 2, "state": 1}
+    assert store.forget_endpoint("gcal") == {"links": 2, "events": 2, "state": 1}
+    assert store.endpoint_usage("gcal") == {"links": 0, "events": 0, "state": 0}
+    assert store.get(mine.uid) is None and store.get(gone.uid) is None
+    assert store.get(other.uid) is not None
+    assert [ln.remote_id for ln in store.links("org")] == ["o1"]

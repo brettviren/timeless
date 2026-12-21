@@ -619,6 +619,46 @@ def remote(app, endpoint):
 
 
 @admin.command(no_args_is_help=True)
+@click.argument("endpoint")
+@click.option("-n", "--dry-run", is_flag=True, help="Only show what would be forgotten.")
+@click.option("-y", "--yes", is_flag=True, help="Don't ask for confirmation.")
+@pass_app
+def reset(app, endpoint, dry_run, yes):
+    """Forget everything the database knows about ENDPOINT.
+
+    WARNING: this PERMANENTLY DELETES from the database every event that
+    came from ENDPOINT (shown as "from: ENDPOINT"), including any tags,
+    metadata or other changes you made to them in timeless.  It also
+    forgets which remote entries match which events and where the last
+    sync left off.  Nothing on the remote side is touched.
+
+    The next sync of ENDPOINT then starts afresh.  Its pull reads
+    everything again: entries that timeless put there are recognized and
+    keep their tags, and all other entries come in as new events.  Its
+    push then adds every event its push rule selects that the pull didn't
+    find there.
+
+    Use it after pointing ENDPOINT at another account or calendar, or
+    when its sync is confused.  Back up the database file first if in
+    doubt.  Other endpoints are not affected, except that copies they
+    hold of deleted events are removed by their next push if those
+    events don't come back.
+    """
+    usage = app.store.endpoint_usage(endpoint)
+    if not any(usage.values()):
+        raise click.ClickException(f"the database holds nothing for endpoint {endpoint!r}")
+    summary = (f"{endpoint}: {usage['events']} events from it, {usage['links']} links, "
+               f"{usage['state']} sync state entries")
+    if dry_run:
+        click.echo(f"would forget {summary}")
+        return
+    if not yes:
+        click.confirm(f"Permanently forget {summary}?", abort=True)
+    app.store.forget_endpoint(endpoint)
+    click.echo(f"forgot {summary}")
+
+
+@admin.command(no_args_is_help=True)
 @click.argument("events", nargs=-1, required=True)
 @pass_app
 def restore(app, events):

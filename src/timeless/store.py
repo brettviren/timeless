@@ -304,6 +304,29 @@ class Store:
         with self.db:
             self.db.execute("DELETE FROM links WHERE endpoint=? AND uid=?", (endpoint, uid))
 
+    def endpoint_usage(self, endpoint: str) -> dict[str, int]:
+        """How much the store holds for an endpoint: links, events from it, state."""
+        one = lambda sql: self.db.execute(sql, (endpoint,)).fetchone()[0]
+        return {"links": one("SELECT count(*) FROM links WHERE endpoint=?"),
+                "events": one("SELECT count(*) FROM events WHERE origin=?"),
+                "state": one("SELECT count(*) FROM endpoint_state WHERE endpoint=?")}
+
+    def forget_endpoint(self, endpoint: str) -> dict[str, int]:
+        """Forget everything about an endpoint, as if it was never synced.
+
+        Drops its links and sync state and permanently deletes the events
+        that came from it (including removed ones).  Other endpoints' links
+        to those events are kept, so their copies are updated if the events
+        come back with the same uid, or removed by the next push if not.
+        Return what was dropped, as endpoint_usage() counts it.
+        """
+        usage = self.endpoint_usage(endpoint)
+        with self.db:
+            self.db.execute("DELETE FROM links WHERE endpoint=?", (endpoint,))
+            self.db.execute("DELETE FROM endpoint_state WHERE endpoint=?", (endpoint,))
+            self.db.execute("DELETE FROM events WHERE origin=?", (endpoint,))
+        return usage
+
     def get_state(self, endpoint: str, key: str) -> str | None:
         row = self.db.execute("SELECT value FROM endpoint_state WHERE endpoint=? AND key=?",
                               (endpoint, key)).fetchone()

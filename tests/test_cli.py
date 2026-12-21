@@ -64,3 +64,19 @@ def test_tags(tmp_path):
     assert "tags:      health" in run(tmp_path, "show", "event", "doctor")
     assert run(tmp_path, "tag", "list").splitlines() == [
         "health (1)", "work (0)", "  dune (1)"]
+
+
+def test_reset(tmp_path):
+    run(tmp_path, "add", "Dentist", "wed 10:00")
+    db = str(tmp_path / "cli.db")
+    from timeless.store import Store
+    with Store(db) as store:
+        store.set_link("gcal", store.resolve("dentist").uid, "r1")
+    assert "would forget gcal: 0 events from it, 1 links" in run(
+        tmp_path, "admin", "reset", "gcal", "-n")
+    result = CliRunner().invoke(cli, ["--db", db, "admin", "reset", "gcal"], input="n\n")
+    assert result.exit_code == 1 and "Aborted" in result.output
+    assert "forgot gcal" in run(tmp_path, "admin", "reset", "gcal", "-y")
+    assert "Dentist" in run(tmp_path, "show", "list")
+    result = CliRunner().invoke(cli, ["--db", db, "admin", "reset", "gcal", "-y"])
+    assert result.exit_code == 1 and "holds nothing" in result.output
