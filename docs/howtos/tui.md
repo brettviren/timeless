@@ -31,7 +31,10 @@ the meetings just before and after it.  From there:
 - `←` `→` go to the day before or after, to the meeting there nearest
   in time of day to the one you came from.  A day without meetings
   shows "no events"; keep going and the time of day is remembered.
-- `escape` goes back to the calendar, at the meeting you got to
+- `d` `w` `m` open the day, week or month view with the meeting you
+  got to selected
+- `escape` goes back to the calendar view you came from, at that
+  meeting
 
 ## Keys
 

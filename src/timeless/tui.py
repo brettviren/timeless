@@ -39,6 +39,7 @@ Other          r reload   ? help   q quit (escape goes back)
 In the event view
                ↑ ↓ (k j) previous, next event on any day
                ← → (h l) the day before, after: the event nearest in time
+               d w m the day, week or month with the event
                e E x as above, escape back to the calendar at that event
 
 Marks          ⓩ Zoom meeting   ▪ all day   italic: you don't attend
@@ -196,6 +197,9 @@ class EventScreen(Screen):
 
     BINDINGS = [
         Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("d", "app.calendar('day')", "Day"),
+        Binding("w", "app.calendar('week')", "Week"),
+        Binding("m", "app.calendar('month')", "Month"),
         Binding("up,k", "app.neighbor(False)", "Previous", show=False),
         Binding("down,j", "app.neighbor(True)", "Next", show=False),
         Binding("left,h", "app.nearest(-1)", "Day before", show=False),
@@ -468,6 +472,12 @@ class TimelessTUI(App):
         selected day when it has none."""
         ref = self.selected() or datetime.combine(self.day, time(), self.zone)
         return query.neighbor(self.store.events(), ref, forward)
+
+    def action_calendar(self, view: str):
+        """Leave the event view for a calendar view showing the event."""
+        if isinstance(self.screen, EventScreen):
+            self.pop_screen()
+        self.go(self.day, view)
 
     def action_neighbor(self, forward: bool):
         occ = self.neighbor_of(forward)

@@ -126,4 +126,9 @@ def test_event_view_navigation(settings):
         assert app.day == date(2027, 1, 5) and app.selected().event.title == "Group meeting"
         await pilot.press("escape")                     # the calendar followed
         assert not isinstance(app.screen, EventScreen) and app.day == date(2027, 1, 5)
+        await pilot.press("enter", "down", "m")         # to the month of the next event
+        assert not isinstance(app.screen, EventScreen) and app.view == "month"
+        assert app.day == date(2027, 1, 12) and app.selected().event.title == "Group meeting"
+        await pilot.press("d")
+        assert app.view == "day" and app.day == date(2027, 1, 12)
     drive(settings, [], check)
