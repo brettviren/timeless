@@ -2,6 +2,7 @@
 
 import copy
 import itertools
+from datetime import datetime, timezone
 
 _ids = itertools.count(1)
 
@@ -30,6 +31,26 @@ class FakeGoogle:
         since = int(sync_token or 0)
         items = [copy.deepcopy(self.items[i]) for i, v in self.changed.items() if v > since]
         return items, str(self.version)
+
+    def get(self, event_id):
+        self.calls.append("get")
+        if event_id in self.items:
+            return copy.deepcopy(self.items[event_id])
+        return self.instance(event_id)
+
+    def instance(self, event_id):
+        """An unmodified instance of a repeating event, as Google makes up."""
+        master_id, _, stamp = event_id.rpartition("_")
+        master = copy.deepcopy(self.items[master_id])
+        when = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        length = (datetime.fromisoformat(master["end"]["dateTime"])
+                  - datetime.fromisoformat(master["start"]["dateTime"]))
+        tz = master["start"].get("timeZone")
+        master.pop("recurrence", None)
+        return dict(master, id=event_id, recurringEventId=master_id,
+                    originalStartTime={"dateTime": when.isoformat(), "timeZone": tz},
+                    start={"dateTime": when.isoformat(), "timeZone": tz},
+                    end={"dateTime": (when + length).isoformat(), "timeZone": tz})
 
     def insert(self, body):
         self.calls.append("insert")

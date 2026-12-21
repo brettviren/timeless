@@ -191,3 +191,119 @@ def test_reset_to_another_account(store, now, settings, remotes):
     titles = {e.title for e in store.events()}
     assert titles == {"New account meeting", "DUNE call"}
     assert new.by_uid(store.resolve("dune").uid)
+
+
+ME = {"email": "me@example.org", "self": True, "responseStatus": "needsAction"}
+BOSS = {"email": "boss@example.org", "organizer": True, "responseStatus": "accepted"}
+
+
+def invite(remote, summary, start, end, response="needsAction", **more):
+    return remote.remote_add(summary=summary, attendees=[BOSS, dict(ME, responseStatus=response)],
+                             start={"dateTime": f"2026-12-22T{start}:00-05:00", "timeZone": TZ},
+                             end={"dateTime": f"2026-12-22T{end}:00-05:00", "timeZone": TZ},
+                             **more)
+
+
+def my_response(item):
+    return next(a["responseStatus"] for a in item["attendees"] if a.get("self"))
+
+
+@pytest.fixture
+def one(tmp_path, remotes, monkeypatch):
+    monkeypatch.setattr(g.GoogleEndpoint, "api", property(lambda self: remotes[self.name]))
+    return Settings(database=tmp_path / "t.db", timezone=TZ,
+                    endpoints={"gwork": {"type": "google"}})
+
+
+def test_pull_attendance(store, now, one, remotes):
+    work = remotes["gwork"]
+    invite(work, "Declined", "10:00", "11:00", "declined")
+    invite(work, "Accepted", "12:00", "13:00", "accepted")
+    invite(work, "Unanswered", "14:00", "15:00")
+    work.remote_add(summary="Free time", transparency="transparent",
+                    start={"dateTime": "2026-12-22T16:00:00-05:00"},
+                    end={"dateTime": "2026-12-22T17:00:00-05:00"})
+    run(store, one, now, push=False)
+    meta = {e.title: e.meta.get("attend") for e in store.events()}
+    assert meta == {"Declined": "no", "Accepted": "yes", "Unanswered": None,
+                    "Free time": "no"}
+
+
+def test_pull_only_ignores_attendance(store, now, one, remotes):
+    one.endpoints["gwork"]["direction"] = "pull"
+    invite(remotes["gwork"], "Declined", "10:00", "11:00", "declined")
+    run(store, one, now)
+    assert "attend" not in store.resolve("declined").meta
+
+
+def test_push_resolves_conflicts(store, now, one, remotes):
+    work = remotes["gwork"]
+    low = invite(work, "Low", "10:00", "11:00", conferenceData={"entryPoints": []})
+    high = invite(work, "High", "10:30", "11:30", "accepted")
+    alone = invite(work, "Alone", "14:00", "15:00")
+    own = work.remote_add(summary="Own", start={"dateTime": "2026-12-22T10:00:00-05:00"},
+                          end={"dateTime": "2026-12-22T10:15:00-05:00"})
+    run(store, one, now, push=False)
+    for title, marker in (("low", "3"), ("high", "8"), ("own", "2")):
+        ev = store.resolve(title)
+        ev.meta["attend"] = marker
+        store.save(ev)
+    run(store, one, now)
+    low_item, high_item = work.items[low["id"]], work.items[high["id"]]
+    assert my_response(low_item) == "declined"
+    assert low_item["extendedProperties"]["private"]["timeless_skip"] == "needsAction"
+    assert low_item["attendees"][0] == BOSS and "conferenceData" in low_item
+    assert my_response(high_item) == "accepted"
+    assert my_response(work.items[alone["id"]]) == "needsAction"  # no conflict: left alone
+    own_item = work.items[own["id"]]
+    assert own_item["transparency"] == "transparent"
+    assert own_item["extendedProperties"]["private"]["timeless_skip"] == "opaque"
+
+    # pulling timeless's own decline back changes nothing; a second sync is quiet
+    reports = run(store, one, now)
+    assert store.resolve("low").meta["attend"] == "3"
+    assert not any(r.created or r.updated or r.notes for r in reports)
+
+    # a tie: both shown as attending, the conflict is yours
+    ev = store.resolve("low")
+    ev.meta["attend"] = "8"
+    store.save(ev)
+    run(store, one, now)
+    assert my_response(work.items[low["id"]]) == "accepted"
+    assert "timeless_skip" not in work.items[low["id"]]["extendedProperties"]["private"]
+    assert work.items[own["id"]]["transparency"] == "transparent"  # still loses at 2
+
+    # declined in Google: information only
+    work.remote_edit(high["id"], attendees=[BOSS, dict(ME, responseStatus="declined")])
+    run(store, one, now)
+    assert store.resolve("high").meta["attend"] == "no 8"
+
+
+def test_series_occurrence_attendance(store, now, one, remotes):
+    work = remotes["gwork"]
+    master = work.remote_add(summary="Weekly", recurrence=["RRULE:FREQ=WEEKLY"],
+                             attendees=[BOSS, dict(ME, responseStatus="accepted")],
+                             start={"dateTime": "2026-12-22T14:00:00-05:00", "timeZone": TZ},
+                             end={"dateTime": "2026-12-22T15:00:00-05:00", "timeZone": TZ})
+    run(store, one, now, push=False)
+    ev = store.resolve("weekly")
+    assert ev.meta["attend"] == "yes"
+    ev.meta["attend.20261229T1400"] = "no"
+    store.save(ev)
+    run(store, one, now)
+    inst = work.items[master["id"] + "_20261229T190000Z"]
+    assert my_response(inst) == "declined"
+    assert my_response(work.items[master["id"]]) == "accepted"
+
+    # the instance comes back on pull: no split-off event
+    run(store, one, now)
+    assert [e.title for e in store.events()] == ["Weekly"]
+
+    # declining one occurrence in Google overrides just that one
+    item = work.instance(master["id"] + "_20270105T190000Z")
+    item["attendees"] = [BOSS, dict(ME, responseStatus="declined")]
+    work.remote_add(**item)
+    run(store, one, now)
+    ev = store.resolve("weekly")
+    assert ev.meta["attend.20270105T1400"] == "no" and ev.meta["attend"] == "yes"
+    assert [e.title for e in store.events()] == ["Weekly"]

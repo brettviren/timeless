@@ -105,6 +105,30 @@ def mark(event: Event, status: str | None = None, importance: int | None = None,
         event.meta[key] = marker
 
 
+def set_status(event: Event, status: str | None, rid: datetime | None = None):
+    """Set (or with None, drop) just the status of a marker, keeping its
+    importance."""
+    if status is not None and status not in STATUSES:
+        raise ValueError(f"attendance status must be one of {', '.join(STATUSES)}")
+    key = KEY if rid is None else occurrence_key(rid)
+    _, importance = parse(event.meta.get(key, ""))
+    marker = format_marker(status, importance)
+    if marker:
+        event.meta[key] = marker
+    else:
+        event.meta.pop(key, None)
+
+
+def explicit_status(occ: Occurrence) -> str | None:
+    """The status markers give an occurrence, None if they leave it to
+    the default."""
+    status, _ = parse(occ.event.meta.get(KEY, ""))
+    if occ.event.rrule:
+        own, _ = parse(occ.event.meta.get(occurrence_key(occ.recurrence_id), ""))
+        status = own or status
+    return status
+
+
 def clear(event: Event, rid: datetime | None = None, everything: bool = False):
     """Drop the event's marker (and with everything, all occurrence overrides),
     or only the override of the occurrence with recurrence id rid."""
@@ -146,18 +170,36 @@ class Skip:
     winner: Occurrence | None = None
 
 
+def _rivals(occs: list[Occurrence], att: list[Attendance], i: int) -> list[int]:
+    """Indices of attended occurrences overlapping occurrence i."""
+    occ = occs[i]
+    return [j for j, o in enumerate(occs) if j != i and att[j].attending
+            and o.start < occ.end and o.end > occ.start]
+
+
 def skipped(occs: list[Occurrence]) -> list[Skip | None]:
     """For each occurrence, why you would not be at it, or None if you
     would.  Occurrences of equal importance don't beat each other."""
     att = [of(o) for o in occs]
     out: list[Skip | None] = []
-    for i, occ in enumerate(occs):
+    for i in range(len(occs)):
         if not att[i].attending:
             out.append(Skip())
             continue
-        rivals = [j for j, o in enumerate(occs) if j != i and att[j].attending
-                  and att[j].importance > att[i].importance
-                  and o.start < occ.end and o.end > occ.start]
+        rivals = [j for j in _rivals(occs, att, i) if att[j].importance > att[i].importance]
         best = max(rivals, key=lambda j: att[j].importance, default=None)
         out.append(None if best is None else Skip(occs[best]))
     return out
+
+
+def contested(occs: list[Occurrence]) -> list[bool]:
+    """For each occurrence, whether you attend it and it overlaps another
+    you attend.  All-day occurrences contest only by winning (they are
+    more important), so that a day-long entry doesn't put every meeting
+    of the day in conflict."""
+    att = [of(o) for o in occs]
+    return [att[i].attending and any(
+                not (occs[j].event.all_day or occs[i].event.all_day)
+                or att[j].importance != att[i].importance
+                for j in _rivals(occs, att, i))
+            for i in range(len(occs))]

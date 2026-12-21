@@ -49,7 +49,7 @@ Modules under `src/timeless/`, lowest layer first:
 - `render.py` Jinja2 named templates (config inline → user dirs → `templates/*.j2`)
 - `http.py` stdlib HTTP, injected into endpoints so tests use `tests/fakehttp.py`
 - `when2meet.py` poll page parsing, best times, availability from events, saving
-- `endpoints/` `base.Endpoint` (routing: `push`/`redact` rules, `tags`, `adopt`, `outgoing`), registry with `timeless.endpoints` entry point group; `org.py`, `google.py` (thin `GoogleAPI` wrapper, faked by `tests/fakegoogle.py`), `indico.py`, `when2meet.py`
+- `endpoints/` `base.Endpoint` (routing: `push`/`redact` rules, `tags`, `adopt`, `outgoing`), registry with `timeless.endpoints` entry point group; `org.py`, `google.py` (thin `GoogleAPI` wrapper, faked by `tests/fakegoogle.py`; read-modify-write updates; attendance as responseStatus/transparency, conflict declines flagged `timeless_skip`, per-signal echo state in endpoint_state), `indico.py`, `when2meet.py`
 - `sync.py` runs configured endpoints (all pulls, then all pushes)
 - `cli.py` Click commands only; top-level verbs `add change cancel remove attend show render tag import poll sync`, expert commands under `admin`
 

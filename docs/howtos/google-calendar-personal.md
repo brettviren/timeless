@@ -228,6 +228,49 @@ time only.  See [tags and routing](tags-and-routing.md).
   `gcal-extra` template) to the description.  To change it, override
   the template, or set `extra_template = ""` to leave it out.  The
   block is removed again when the event is pulled.
+- Your attendance goes both ways; see below.
+- When timeless changes an event, it changes only the fields it
+  manages.  Guests, conference data, reminders and the like are kept.
 - timeless keeps each event's id, tags and metadata in private event
   properties.  These let several timeless stores, for example on
   different accounts, recognize the same event.
+
+## Attendance
+
+On calendars that timeless pushes to, your attendance is kept in step
+with Google (see [attendance](attendance.md)):
+
+| Google                              | timeless             |
+|-------------------------------------|----------------------|
+| invitation declined                 | `no` (info only)     |
+| invitation accepted                 | `yes`                |
+| unanswered or "maybe"               | the default (`yes`)  |
+| your own event shown as "Free"      | `no`                 |
+| your own event shown as "Busy"      | the default (`yes`)  |
+
+On push, timeless also uses importance to settle overlapping meetings
+you attend over the next 60 days (`attend_days`):
+
+- the less important meeting is declined (your own event is shown as
+  Free)
+- the more important one is accepted
+- meetings of equal importance are all accepted, so the conflict shows
+  in Google for you to settle
+- meetings without a conflict keep the answer you gave, unless you set
+  a status in timeless
+
+A decline timeless makes for a conflict is undone once the conflict is
+gone: the meeting gets back the answer it had before.  To attend the
+less important meeting after all, raise its importance in timeless.
+If you accept it in Google instead, the next push declines it again.
+
+`timeless attend --on` changes just that occurrence in Google, and
+declining one occurrence in Google sets just that occurrence in
+timeless.  Neither splits the occurrence off its series.
+
+Calendars with `direction = "pull"` ignore attendance, because a
+colleague's calendar shows their answers, not yours.  Set `attendance
+= true` or `false` on an endpoint to change that.
+
+Google notifies no one about these changes.  Organizers see your
+answer in the guest list as usual.

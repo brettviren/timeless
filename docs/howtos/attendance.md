@@ -80,6 +80,14 @@ timeless poll fill URL --name "Brett" --skip-below 4 -n
 The preview shows `#` busy, `.` free and `-` free during a meeting you
 would skip.  See [when2meet polls](when2meet.md).
 
+## Google Calendar
+
+Your answers to Google invitations, and "show as Free", are read as
+attendance.  timeless sends its view back, including the outcome of
+conflicts: the less important meeting is declined and ties are all
+accepted, so they show as conflicts there too.  See [Google
+Calendar](google-calendar-personal.md#attendance).
+
 ## Rules and sync
 
 Events whose marker says `no` get the pseudo tag `is:info`, so rules
