@@ -50,9 +50,10 @@ project of the work organization may be the way.
 ## A verified client for all users
 
 With the routes above, every user creates their own OAuth client,
-which takes some effort even with a Personal app.  A single *verified* client, shipped
-with timeless, would let any user just run `timeless admin auth`, with
-no Cloud console, no weekly sign-in and no "unverified app" warning.
+which takes some effort even with a Personal app.  A single *verified*
+client, shipped with timeless, would let any user just run `timeless
+admin auth`, with no Cloud console, no weekly sign-in and no
+"unverified app" warning.
 Verification is free for the Calendar scope, which Google classes as
 "sensitive" (the paid security assessment applies only to "restricted"
 scopes such as Gmail and Drive).  Google's review takes from a few
