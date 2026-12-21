@@ -9,7 +9,7 @@ through form, edit and sync.
 
 import textwrap
 from collections.abc import Callable
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from rich import box
@@ -25,7 +25,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
 
-from . import attend, color, edit, form, query, sync, term, timeline
+from . import attend, color, edit, form, query, sync, term, textedit, timeline
 from .config import Settings
 from .model import Occurrence
 from .render import Renderer, context
@@ -35,8 +35,11 @@ HELP = """\
 Views          d day   w week   m month   enter open (event, or day from month)
 Move           ← → (h l) day   [ ] week   { } month   t today
 Select         ↑ ↓ (k j) event in the day (week rows in the month view)
-Timeline       v list or timeline (day and week)   J K (shift ↓ ↑) scroll an hour
+Timeline       v list or timeline (day and week)   J K scroll an hour
 Events         n new   e edit   E edit this occurrence only   x remove
+Reschedule     alt ↑ ↓ the event earlier, later   shift ↑ ↓ its end earlier, later
+               by a line of the timeline (15 min in the list); one occurrence
+               of a repeating event moves on its own
 Sync           c check for remote changes   p pull   u push   s sync
 Other          r reload (changes made elsewhere)   ? help   q quit (escape goes back)
 
@@ -46,9 +49,16 @@ In the event view
                d w m the day, week or month with the event
                e E x as above, escape back to the calendar at that event
 
+In forms       tab shift+tab (↓ ↑ ctrl+n ctrl+p) next, previous field
+               ctrl+f ctrl+b alt+f alt+b ctrl+a ctrl+e move, ctrl+d alt+d ctrl+k
+               ctrl+w alt+backspace delete   ctrl+s save   escape cancel
+
 Colors         each source has one (admin colors), an event may have its own
 Marks          ⓩ Zoom meeting   ▪ all day   italic: you don't attend
                struck through: skipped for a more important meeting
+
+Keys can be changed under [keys] in config.toml by these ids, e.g.
+    "calendar.later" = "alt+down,ctrl+down"
 """
 
 INFO_STYLE, SKIP_STYLE = "italic dim", "dim strike"
@@ -66,7 +76,7 @@ def _style(skip) -> str:
 class TextScreen(ModalScreen):
     """Read-only text: help, sync reports."""
 
-    BINDINGS = [Binding("escape,q,enter", "dismiss", "Close")]
+    BINDINGS = [Binding("escape,q,enter", "dismiss", "Close", id="text.close")]
     DEFAULT_CSS = """
     TextScreen { align: center middle; }
     TextScreen > VerticalScroll { width: 90%; height: auto; max-height: 80%;
@@ -89,7 +99,7 @@ class TextScreen(ModalScreen):
 class ChoiceScreen(ModalScreen[str | None]):
     """A question with buttons; dismissed with the chosen button's id."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [Binding("escape", "cancel", "Cancel", id="choice.cancel")]
     DEFAULT_CSS = """
     ChoiceScreen { align: center middle; }
     ChoiceScreen > Vertical { width: auto; height: auto; border: round $warning;
@@ -116,11 +126,82 @@ class ChoiceScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+# Emacs-like editing keys shared by a form's one-line and multi-line
+# fields: (id, keys, Input action, TextArea action)
+EDITING = [
+    ("edit.forward-char", "ctrl+f,right", "cursor_right", "cursor_right"),
+    ("edit.backward-char", "ctrl+b,left", "cursor_left", "cursor_left"),
+    ("edit.forward-word", "alt+f,ctrl+right", "forward_word", "forward_word"),
+    ("edit.backward-word", "alt+b,ctrl+left", "backward_word", "backward_word"),
+    ("edit.line-start", "ctrl+a,home", "home", "cursor_line_start"),
+    ("edit.line-end", "ctrl+e,end", "end", "cursor_line_end"),
+    ("edit.next-line", "ctrl+n,down", "app.focus_next", "cursor_down"),
+    ("edit.previous-line", "ctrl+p,up", "app.focus_previous", "cursor_up"),
+    ("edit.delete-char", "ctrl+d,delete", "delete_right", "delete_right"),
+    ("edit.kill-word", "alt+d", "kill_word", "kill_word"),
+    ("edit.backward-kill-word", "alt+backspace,ctrl+w", "backward_kill_word",
+     "backward_kill_word"),
+    ("edit.kill-line", "ctrl+k", "delete_right_all", "delete_to_end_of_line_or_delete_line"),
+]
+
+
+class FieldInput(Input):
+    """A one-line form field; up and down go to the field before and after."""
+
+    BINDINGS = [Binding(keys, action, ident.partition(".")[2].replace("-", " "),
+                        show=False, id=ident)
+                for ident, keys, action, _ in EDITING]
+
+    def action_forward_word(self):
+        self.cursor_position = textedit.forward_word(self.value, self.cursor_position)
+
+    def action_backward_word(self):
+        self.cursor_position = textedit.backward_word(self.value, self.cursor_position)
+
+    def action_kill_word(self):
+        self.delete(self.cursor_position, textedit.forward_word(self.value, self.cursor_position))
+
+    def action_backward_kill_word(self):
+        self.delete(textedit.backward_word(self.value, self.cursor_position), self.cursor_position)
+
+
+class FieldText(TextArea):
+    """A multi-line form field."""
+
+    BINDINGS = [Binding(keys, action, ident.partition(".")[2].replace("-", " "),
+                        show=False, id=ident)
+                for ident, keys, _, action in EDITING]
+
+    def _word(self, find) -> tuple[int, int]:
+        """(row, column) where find (a textedit function) goes from the cursor."""
+        doc = self.document
+        return doc.get_location_from_index(
+            find(self.text, doc.get_index_from_location(self.cursor_location)))
+
+    def action_forward_word(self):
+        self.move_cursor(self._word(textedit.forward_word))
+
+    def action_backward_word(self):
+        self.move_cursor(self._word(textedit.backward_word))
+
+    def action_kill_word(self):
+        self.delete(self.cursor_location, self._word(textedit.forward_word))
+
+    def action_backward_kill_word(self):
+        self.delete(self._word(textedit.backward_word), self.cursor_location)
+
+
 class FormScreen(ModalScreen):
     """Edit the fields of form.FIELDS.  save(fields) returns an error
     message, or None when saved."""
 
-    BINDINGS = [Binding("ctrl+s", "save", "Save"), Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        Binding("ctrl+s", "save", "Save", id="form.save"),
+        Binding("escape", "cancel", "Cancel", id="form.cancel"),
+        Binding("tab", "app.focus_next", "Next field", show=False, id="form.next"),
+        Binding("shift+tab", "app.focus_previous", "Previous field", show=False,
+                id="form.previous"),
+    ]
     DEFAULT_CSS = """
     FormScreen { align: center middle; }
     FormScreen > VerticalScroll { width: 90%; max-width: 110; height: auto; max-height: 95%;
@@ -148,9 +229,9 @@ class FormScreen(ModalScreen):
                 with Horizontal(classes="row"):
                     yield Label(label)
                     if name == "description":
-                        yield TextArea(self.fields.get(name, ""), id=f"f-{name}")
+                        yield FieldText(self.fields.get(name, ""), id=f"f-{name}")
                     else:
-                        yield Input(self.fields.get(name, ""), id=f"f-{name}",
+                        yield FieldInput(self.fields.get(name, ""), id=f"f-{name}",
                                     placeholder=form.HINTS.get(name, ""))
             yield Label("", id="hint")
             yield Label("", id="error")
@@ -201,17 +282,17 @@ class EventScreen(Screen):
     right).  The calendar follows, so going back shows where you got to."""
 
     BINDINGS = [
-        Binding("escape,q", "app.pop_screen", "Back"),
-        Binding("d", "app.calendar('day')", "Day"),
-        Binding("w", "app.calendar('week')", "Week"),
-        Binding("m", "app.calendar('month')", "Month"),
-        Binding("up,k", "app.neighbor(False)", "Previous", show=False),
-        Binding("down,j", "app.neighbor(True)", "Next", show=False),
-        Binding("left,h", "app.nearest(-1)", "Day before", show=False),
-        Binding("right,l", "app.nearest(1)", "Day after", show=False),
-        Binding("e", "app.edit(False)", "Edit"),
-        Binding("E", "app.edit(True)", "Edit occurrence"),
-        Binding("x", "app.remove", "Remove"),
+        Binding("escape,q", "app.pop_screen", "Back", id="event.back"),
+        Binding("d", "app.calendar('day')", "Day", id="event.day"),
+        Binding("w", "app.calendar('week')", "Week", id="event.week"),
+        Binding("m", "app.calendar('month')", "Month", id="event.month"),
+        Binding("up,k", "app.neighbor(False)", "Previous", show=False, id="event.previous"),
+        Binding("down,j", "app.neighbor(True)", "Next", show=False, id="event.next"),
+        Binding("left,h", "app.nearest(-1)", "Day before", show=False, id="event.day-before"),
+        Binding("right,l", "app.nearest(1)", "Day after", show=False, id="event.day-after"),
+        Binding("e", "app.edit(False)", "Edit", id="event.edit"),
+        Binding("E", "app.edit(True)", "Edit occurrence", id="event.edit-occurrence"),
+        Binding("x", "app.remove", "Remove", id="event.remove"),
     ]
     DEFAULT_CSS = """
     EventScreen VerticalScroll { height: 1fr; }
@@ -259,38 +340,49 @@ class EventScreen(Screen):
 
 class TimelessTUI(App):
     TITLE = "timeless"
+    COMMAND_PALETTE_BINDING = "ctrl+backslash"   # ctrl+p is previous line in forms
     CSS = """
     #heading { padding: 0 1; background: $boost; text-style: bold; }
     #body { padding: 0 1; }
     """
     BINDINGS = [
-        Binding("d", "view('day')", "Day"),
-        Binding("w", "view('week')", "Week"),
-        Binding("m", "view('month')", "Month"),
-        Binding("left,h", "move('day', -1)", "-day", show=False),
-        Binding("right,l", "move('day', 1)", "+day", show=False),
-        Binding("left_square_bracket", "move('week', -1)", "-week", show=False),
-        Binding("right_square_bracket", "move('week', 1)", "+week", show=False),
-        Binding("left_curly_bracket", "move('month', -1)", "-month", show=False),
-        Binding("right_curly_bracket", "move('month', 1)", "+month", show=False),
-        Binding("up,k", "select(-1)", "Previous", show=False),
-        Binding("down,j", "select(1)", "Next", show=False),
-        Binding("t", "today", "Today"),
-        Binding("enter", "open", "Open"),
-        Binding("n", "new", "New"),
-        Binding("e", "edit(False)", "Edit"),
-        Binding("E", "edit(True)", "Edit occ.", show=False),
-        Binding("x", "remove", "Remove", show=False),
-        Binding("c", "sync(True, False, True)", "Check"),
-        Binding("p", "sync(True, False, False)", "Pull", show=False),
-        Binding("u", "sync(False, True, False)", "Push", show=False),
-        Binding("s", "sync(True, True, False)", "Sync"),
-        Binding("r", "reload", "Reload", show=False),
-        Binding("v", "toggle_layout", "List/Timeline"),
-        Binding("shift+down,J", "scroll_window(1)", "Later", show=False),
-        Binding("shift+up,K", "scroll_window(-1)", "Earlier", show=False),
-        Binding("question_mark", "help", "Help"),
-        Binding("q", "quit", "Quit"),
+        Binding("d", "view('day')", "Day", id="calendar.day"),
+        Binding("w", "view('week')", "Week", id="calendar.week"),
+        Binding("m", "view('month')", "Month", id="calendar.month"),
+        Binding("left,h", "move('day', -1)", "-day", show=False, id="calendar.previous-day"),
+        Binding("right,l", "move('day', 1)", "+day", show=False, id="calendar.next-day"),
+        Binding("left_square_bracket", "move('week', -1)", "-week", show=False,
+                id="calendar.previous-week"),
+        Binding("right_square_bracket", "move('week', 1)", "+week", show=False,
+                id="calendar.next-week"),
+        Binding("left_curly_bracket", "move('month', -1)", "-month", show=False,
+                id="calendar.previous-month"),
+        Binding("right_curly_bracket", "move('month', 1)", "+month", show=False,
+                id="calendar.next-month"),
+        Binding("up,k", "select(-1)", "Previous", show=False, id="calendar.previous"),
+        Binding("down,j", "select(1)", "Next", show=False, id="calendar.next"),
+        Binding("t", "today", "Today", id="calendar.today"),
+        Binding("enter", "open", "Open", id="calendar.open"),
+        Binding("n", "new", "New", id="calendar.new"),
+        Binding("e", "edit(False)", "Edit", id="calendar.edit"),
+        Binding("E", "edit(True)", "Edit occ.", show=False, id="calendar.edit-occurrence"),
+        Binding("x", "remove", "Remove", show=False, id="calendar.remove"),
+        Binding("alt+up", "shift(-1, -1)", "Earlier", show=False, id="calendar.earlier"),
+        Binding("alt+down", "shift(1, 1)", "Later", show=False, id="calendar.later"),
+        Binding("shift+up", "shift(0, -1)", "End earlier", show=False,
+                id="calendar.end-earlier"),
+        Binding("shift+down", "shift(0, 1)", "End later", show=False, id="calendar.end-later"),
+        Binding("c", "sync(True, False, True)", "Check", id="sync.check"),
+        Binding("p", "sync(True, False, False)", "Pull", show=False, id="sync.pull"),
+        Binding("u", "sync(False, True, False)", "Push", show=False, id="sync.push"),
+        Binding("s", "sync(True, True, False)", "Sync", id="sync.sync"),
+        Binding("r", "reload", "Reload", show=False, id="calendar.reload"),
+        Binding("v", "toggle_layout", "List/Timeline", id="calendar.layout"),
+        Binding("J", "scroll_window(1)", "Scroll later", show=False, id="calendar.scroll-later"),
+        Binding("K", "scroll_window(-1)", "Scroll earlier", show=False,
+                id="calendar.scroll-earlier"),
+        Binding("question_mark", "help", "Help", id="help"),
+        Binding("q", "quit", "Quit", id="quit"),
     ]
 
     def __init__(self, settings: Settings, day: date, view: str = "week",
@@ -311,12 +403,14 @@ class TimelessTUI(App):
         self.timeline = False    # day and week as a timeline rather than a list
         self.window = timeline.DEFAULT_START
         self.fits = True         # whether the last timeline asked for fit
+        self.scale = 15          # minutes a line of the last timeline
         self.days: list[date] = []
         self._events = None          # see events()
         self._span = None            # bounds of _found
         self._found: list[Occurrence] = []
         self.occs: list[list[Occurrence]] = []
         self.skips: dict = {}
+        self.set_keymap(settings.keys)
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -327,15 +421,20 @@ class TimelessTUI(App):
 
     def on_mount(self):
         self.theme = "textual-dark" if self.terminal.dark else "textual-light"
+        unknown = sorted(set(self.settings.keys) - {i for i, _, _ in key_bindings({})})
+        if unknown:
+            self.notify(f"unknown key binding ids in [keys]: {', '.join(unknown)}",
+                        severity="warning")
         self.reload()
 
     CALENDAR_ONLY = {"view", "move", "select", "today", "open", "new", "toggle_layout",
-                     "scroll_window"}
+                     "scroll_window", "shift"}
 
     def check_action(self, action: str, parameters) -> bool | None:
-        """Keep calendar keys from acting behind other screens."""
+        """Keep calendar keys from acting behind other screens (but let
+        those screens use app actions such as moving the focus)."""
         if isinstance(self.screen, ModalScreen):
-            return False
+            return action not in OWN_ACTIONS
         if isinstance(self.screen, EventScreen) and action in self.CALENDAR_ONLY:
             return False
         return True
@@ -509,6 +608,7 @@ class TimelessTUI(App):
         if scale is None:
             self.fits = False
             return None
+        self.scale = scale
         days = [timeline.layout(occs, day, self.tz, scale, self.window)
                 for day, occs in zip(self.days, self.occs)]
         end = self.window + timeline.HOURS * 60
@@ -705,7 +805,9 @@ class TimelessTUI(App):
         self.reload(fresh=True)
 
     def action_help(self):
-        self.push_screen(TextScreen("keys", HELP))
+        ids = "\n".join(f"    {ident:28} {keys:24} {what}"
+                        for ident, keys, what in key_bindings(self._keymap))
+        self.push_screen(TextScreen("keys", f"{HELP}\n{ids}"))
 
     # editing
 
@@ -716,15 +818,38 @@ class TimelessTUI(App):
             except (ValueError, KeyError, LookupError) as err:
                 self.reload(fresh=True)  # drop half-applied changes to the loaded event
                 return str(err.args[0]) if err.args else str(err)
-            start = saved.start.replace(tzinfo=saved.zone).astimezone(self.zone)
-            self.day = start.date()
-            self.reload(fresh=True)
-            for i, occ in enumerate(self.todays()):
-                if occ.event.uid == saved.uid:
-                    self.sel = i
-            self.draw()
+            self.show_saved(saved)
             return None
         return save
+
+    def show_saved(self, saved):
+        """Read the store again and select an event just saved."""
+        start = saved.start.replace(tzinfo=saved.zone).astimezone(self.zone)
+        self.day = start.date()
+        self.reload(fresh=True)
+        for i, occ in enumerate(self.todays()):
+            if occ.event.uid == saved.uid:
+                self.sel = i
+        self.follow()
+        self.draw()
+
+    def action_shift(self, start: int, end: int):
+        """Move the selected event's start and end by steps: a line of the
+        timeline, or 15 minutes.  A repeating event moves one occurrence."""
+        occ = self.selected()
+        if self.view == "month" or occ is None:
+            return
+        step = timedelta(minutes=self.scale if self.timeline and self.fits else 15)
+        event = self.store.get(occ.event.uid)
+        on = occ.recurrence_id if event.rrule else None
+        try:
+            moved = edit.shift(event, start * step, end * step, self.clock(), on)
+        except ValueError as err:
+            self.notify(str(err), severity="warning")
+            return
+        if on is not None:
+            self.store.save(event)
+        self.show_saved(self.store.save(moved))
 
     def action_new(self):
         hour = self.clock().hour + 1 if self.day == self.clock().date() else 9
@@ -803,6 +928,17 @@ class TimelessTUI(App):
 
     def on_unmount(self):
         self.store.close()
+
+
+OWN_ACTIONS = {b.action.partition("(")[0] for b in TimelessTUI.BINDINGS}
+KEYED = [TimelessTUI, EventScreen, FormScreen, FieldInput, TextScreen, ChoiceScreen]
+
+
+def key_bindings(keymap: dict[str, str]) -> list[tuple[str, str, str]]:
+    """(id, keys, description) of every binding that can be changed, with
+    keys from keymap where it has them."""
+    return [(b.id, keymap.get(b.id, b.key), b.description)
+            for cls in KEYED for b in cls.BINDINGS if b.id]
 
 
 def run(settings: Settings, day: date, view: str = "week"):

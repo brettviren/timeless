@@ -57,3 +57,28 @@ def test_cancel_end_detach(now):
     assert "UNTIL=" in ev.rrule
     with pytest.raises(ValueError):
         edit.end_series(ev, "2026-12-01", now)
+
+
+def test_shift(now):
+    ev = edit.create("x", Changes(start="tue 14:00", duration="1h"), now, TZ)
+    assert edit.shift(ev, timedelta(minutes=15), timedelta(minutes=15), now) is ev
+    assert ev.start == datetime(2026, 12, 22, 14, 15) and ev.duration == timedelta(hours=1)
+    edit.shift(ev, timedelta(0), timedelta(minutes=-30), now)
+    assert ev.duration == timedelta(minutes=30)
+    with pytest.raises(ValueError):
+        edit.shift(ev, timedelta(0), timedelta(minutes=-30), now)
+    assert ev.duration == timedelta(minutes=30)
+
+
+def test_shift_occurrence(now):
+    ev = edit.create("x", Changes(start="tue 14:00", repeat="weekly"), now, TZ)
+    with pytest.raises(ValueError):
+        edit.shift(ev, timedelta(minutes=15), timedelta(minutes=15), now)
+    on = datetime(2026, 12, 29, 14)
+    single = edit.shift(ev, timedelta(minutes=-30), timedelta(0), now, on=on)
+    assert single is not ev and not single.rrule and on in ev.exdates
+    assert single.start == datetime(2026, 12, 29, 13, 30)
+    assert single.duration == timedelta(minutes=90) and ev.duration == timedelta(hours=1)
+    allday = edit.create("y", Changes(start="2026-12-24"), now, TZ)
+    with pytest.raises(ValueError):
+        edit.shift(allday, timedelta(minutes=15), timedelta(minutes=15), now)

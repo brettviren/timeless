@@ -229,3 +229,25 @@ def detach(event: Event, when: str, now: datetime) -> Event:
     single.meta["timeless.parent"] = event.uid
     single.meta["timeless.recurrence-id"] = occ.recurrence_id.isoformat()
     return single
+
+
+def shift(event: Event, start: timedelta, end: timedelta, now: datetime,
+          on: datetime | None = None) -> Event:
+    """Move an event's start and its end by wall-clock amounts.
+
+    With on (an occurrence's naive start in the event's zone) only that
+    occurrence of a repeating event moves: it is detached and the copy
+    returned for the caller to save along with the series.  Otherwise the
+    event itself is changed and returned.
+    """
+    if event.all_day:
+        raise ValueError("an all-day event has no time of day to move")
+    if event.rrule and on is None and start:
+        raise ValueError("moving a whole series would orphan its cancellations; "
+                         "move one occurrence")
+    if event.duration + end - start <= timedelta(0):
+        raise ValueError("event must end after it starts")
+    target = detach(event, f"{on:%Y-%m-%d %H:%M}", now) if on is not None else event
+    target.start += start
+    target.duration += end - start
+    return target

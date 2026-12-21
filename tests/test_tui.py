@@ -217,3 +217,80 @@ def test_store_read_once_per_change(settings):
         await pilot.press("r")
         assert app.events() is not loaded and "Added" in text_of(app)
     drive(settings, [], check)
+
+
+def test_form_keys(settings):
+    """Tab and Emacs keys move around the form and its fields."""
+    async def check(app, pilot, _):
+        await pilot.press("n")
+        form = app.screen
+        assert form.focused.id == "f-title"
+        await pilot.press("tab")
+        assert form.focused.id == "f-start"
+        await pilot.press("shift+tab")
+        assert form.focused.id == "f-title"
+        await pilot.press("down", "ctrl+n")
+        assert form.focused.id == "f-duration"
+        await pilot.press("ctrl+p", "up")
+        title = form.focused
+        await pilot.press(*"hello big world")
+        await pilot.press("ctrl+a", "alt+f", "ctrl+f")  # Emacs: to the end of a word
+        assert title.cursor_position == 6
+        await pilot.press("alt+d")
+        assert title.value == "hello  world"
+        await pilot.press("ctrl+e", "alt+b", "ctrl+b", "ctrl+k")
+        assert title.value == "hello "
+        await pilot.press("ctrl+w")
+        assert title.value == ""
+        text = form.query_one("#f-description")
+        text.focus()
+        await pilot.press(*"one two", "enter", *"three", "ctrl+p", "ctrl+a", "ctrl+d")
+        assert text.text == "ne two\nthree"
+        await pilot.press("alt+f", "alt+f", "alt+f")
+        assert text.cursor_location == (1, 5)
+        await pilot.press("alt+b", "alt+backspace")
+        assert text.text == "ne three"
+        await pilot.press("tab")
+        assert form.focused.id == "save"
+    drive(settings, [], check)
+
+
+def test_reschedule(settings):
+    """alt+arrows move the selected event, shift+arrows its end."""
+    async def check(app, pilot, _):
+        await pilot.press("right", "d", "down")         # Review 14:30-15:30
+        await pilot.press("alt+down", "shift+down", "shift+down")
+        review = app.store.resolve("review")
+        assert review.start == datetime(2026, 12, 22, 14, 45)
+        assert review.duration == timedelta(minutes=90)
+        assert app.selected().event.title == "Review"
+        await pilot.press("shift+up", "shift+up", "shift+up", "shift+up", "shift+up",
+                          "shift+up")                   # can't go below 15 min
+        assert app.store.resolve("review").duration == timedelta(minutes=15)
+        await pilot.press("v", "up", "alt+up", "alt+up")   # one occurrence, by a line
+        group = app.store.resolve("group")
+        assert datetime(2026, 12, 22, 14) in group.exdates
+        moved = app.selected().event
+        assert moved.uid != group.uid and not moved.rrule
+        assert moved.start == datetime(2026, 12, 22, 13, 30)
+        assert app.store.get(moved.uid).start == datetime(2026, 12, 22, 13, 30)
+    drive(settings, [], check)
+
+
+def test_keymap(settings):
+    settings.keys = {"calendar.later": "ctrl+down", "edit.forward-char": "ctrl+l",
+                     "no.such": "z"}
+
+    async def check(app, pilot, _):
+        assert any("no.such" in str(n.message) for n in app._notifications)
+        await pilot.press("right", "d", "down", "alt+down")
+        assert app.store.resolve("review").start == datetime(2026, 12, 22, 14, 30)
+        await pilot.press("ctrl+down")
+        assert app.store.resolve("review").start == datetime(2026, 12, 22, 14, 45)
+        await pilot.press("question_mark")
+        assert "calendar.later" in app.screen.body and "ctrl+down" in app.screen.body
+        await pilot.press("escape", "n", *"ab", "home", "ctrl+f")
+        assert app.screen.focused.cursor_position == 0
+        await pilot.press("ctrl+l")
+        assert app.screen.focused.cursor_position == 1
+    drive(settings, [], check)

@@ -45,17 +45,18 @@ Modules under `src/timeless/`, lowest layer first:
 - `recur.py` RRULE build/normalize/truncate/expand (dateutil; UNTIL always UTC)
 - `meta.py` Zoom/Indico URL parsing and extraction from text, HTML to text, meta nesting
 - `store.py` sqlite3 `Store` (schema 2, migrates 1): events, meta, exdates, tags, tag_parents, endpoint `links` (etag, content hash, mode e.g. "redacted"), endpoint_state; soft delete (tombstones)
-- `edit.py` create/apply `Changes`, cancel/end/detach occurrences
+- `edit.py` create/apply `Changes`, cancel/end/detach occurrences, shift start/end (one occurrence of a series detached)
 - `form.py` an event as text fields (values/blank) and saving an edited form: create, edit, edit one occurrence
 - `query.py` occurrence windows, next/day/week, day/week/month stepping and grids, rule filtering, target selection
 - `timeline.py` lays a day's occurrences on an 8 hour window of text lines (15/30/60 min a line): blocks, lanes per overlap group, all-day and out-of-window counts
 - `term.py` terminal display: color depth, background (config, OSC 11 query, COLORFGBG), escape sequences, kitty graphics swatches (virtual placements + Unicode placeholders)
+- `textedit.py` Emacs word motion (M-f/M-b stop at word ends) for the TUI's form fields
 - `render.py` Jinja2 named templates (config inline → user dirs → `templates/*.j2`)
 - `http.py` stdlib HTTP, injected into endpoints so tests use `tests/fakehttp.py`
 - `when2meet.py` poll page parsing, best times, availability from events, saving
 - `endpoints/` `base.Endpoint` (routing: `push`/`redact` rules, `tags`, `adopt`, `outgoing`), registry with `timeless.endpoints` entry point group; `org.py`, `google.py` (thin `GoogleAPI` wrapper, faked by `tests/fakegoogle.py`; read-modify-write updates; attendance as responseStatus/transparency, conflict declines flagged `timeless_skip`, calendar color as source color and colorId as event color, per-signal echo state in endpoint_state), `indico.py`, `when2meet.py`
 - `sync.py` runs configured endpoints (all pulls, then all pushes)
-- `tui.py` Textual app (optional `tui` extra), presentation only: views drawn from `tui-day`/`tui-week`/`tui-month`/`detail` templates, edits via `form`, sync in a worker thread with its own `Store`; tested with Textual's pilot
+- `tui.py` Textual app (optional `tui` extra), presentation only: views drawn from `tui-day`/`tui-week`/`tui-month`/`detail` templates, edits via `form`, sync in a worker thread with its own `Store`; every binding has an id, rebindable under `[keys]` in config.toml (Textual keymap); form fields take Emacs keys; alt/shift+↑↓ reschedule; tested with Textual's pilot
 - `cli.py` Click commands only; top-level verbs `add change cancel remove attend show render tag import poll tui sync`, expert commands under `admin`
 
 Routing policy: an event always goes back to its origin endpoint; edits/deletions are pulled from origin or full copies, ignored for redacted copies; pull runs before push so the remote wins conflicts.

@@ -17,6 +17,10 @@ Example ~/.config/timeless/config.toml:
     color = "auto"                # auto, always or never
     graphics = "auto"             # auto (kitty graphics in kitty) or never
 
+    [keys]                        # TUI key bindings by id (? in the TUI lists them)
+    "calendar.later" = "alt+down,ctrl+down"
+    "form.save" = "ctrl+s,ctrl+x"
+
     [templates]
     hello = "Hello {{ title }}"
 
@@ -53,6 +57,7 @@ class Settings:
     endpoints: dict[str, dict] = field(default_factory=dict)
     color: str | None = None
     display: dict[str, str] = field(default_factory=dict)
+    keys: dict[str, str] = field(default_factory=dict)
 
 
 def load_settings(config: str | Path | None = None, database: str | Path | None = None,
@@ -98,3 +103,4 @@ def _apply_file(settings: Settings, cfg: dict):
     if "color" in cfg:
         settings.color = str(cfg["color"])
     settings.display.update(cfg.get("display", {}))
+    settings.keys.update({k: str(v) for k, v in cfg.get("keys", {}).items()})
