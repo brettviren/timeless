@@ -44,7 +44,7 @@ timeless authors or anyone else.  See the
 - [Zoom and Indico links with templates](howtos/meeting-links.html)
 - [Seeing meetings in org-agenda](howtos/org-agenda.html)
 - [Tags and routing](howtos/tags-and-routing.html)
-- [Google Calendar](howtos/google-calendar.html)
+- [Google Calendar](howtos/google-calendar-personal.html)
 - [Indico](howtos/indico.html)
 - [when2meet polls](howtos/when2meet.html)
 

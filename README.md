@@ -111,6 +111,7 @@ redact = "personal"
 - [Zoom and Indico links with templates](docs/howtos/meeting-links.md)
 - [Seeing meetings in org-agenda](docs/howtos/org-agenda.md)
 - [Tags and routing](docs/howtos/tags-and-routing.md)
-- [Google Calendar](docs/howtos/google-calendar.md)
+- [Google Calendar](docs/howtos/google-calendar-personal.md)
+- [Google Calendar with a shared or verified client](docs/howtos/google-calendar-verified.md)
 - [Indico](docs/howtos/indico.md)
 - [when2meet polls](docs/howtos/when2meet.md)
