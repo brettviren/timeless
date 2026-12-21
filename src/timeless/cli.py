@@ -577,6 +577,33 @@ def poll_fill(app, url, name, password, busy, skip_below, dry_run):
     click.echo(f"saved: available in {sum(free)} of {len(free)} slots")
 
 
+# ---- tui
+
+
+@cli.command()
+@click.argument("date", default="today")
+@click.option("-v", "--view", type=click.Choice(query.UNITS), default="week",
+              show_default=True, help="The view to start in.")
+@pass_app
+def tui(app, date, view):
+    """Browse, edit and sync the calendar interactively, starting at DATE.
+
+    Views of a day, week or month, independent moves by day, week or
+    month, full event details, forms to add and edit events, and sync
+    with the configured endpoints.  Press ? inside for the keys.
+
+    Needs the "tui" extra: uv tool install 'timeless[tui] @ git+...'.
+    How much each view shows of an event comes from the templates
+    tui-day, tui-week and tui-month (see "admin templates").
+    """
+    try:
+        from .tui import run
+    except ImportError as err:
+        raise click.ClickException(f"the TUI needs the tui extra ({err})") from err
+    day, _ = parse_when(date, app.now.replace(tzinfo=None))
+    run(app.settings, day.date(), view)
+
+
 # ---- sync
 
 

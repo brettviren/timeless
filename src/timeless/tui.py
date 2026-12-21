@@ -1,0 +1,525 @@
+"""An interactive terminal calendar (needs the "tui" extra).
+
+Day, week and month views of the store, an event view, forms to create
+and edit events, and sync with the configured endpoints.  This module is
+presentation only: what to show comes from query, attend and the
+tui-day, tui-week, tui-month and detail templates, and changes go
+through form, edit and sync.
+"""
+
+from collections.abc import Callable
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
+
+from rich import box
+from rich.console import Group
+from rich.table import Table
+from rich.text import Text
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
+
+from . import attend, edit, form, query, sync
+from .config import Settings
+from .model import Occurrence
+from .render import Renderer, context
+from .store import Store
+
+HELP = """\
+Views          d day   w week   m month   enter open (event, or day from month)
+Move           ← → (h l) day   [ ] week   { } month   t today
+Select         ↑ ↓ (k j) event in the day (week rows in the month view)
+Events         n new   e edit   E edit this occurrence only   x remove
+Sync           c check for remote changes   p pull   u push   s sync
+Other          r reload   ? help   q quit (escape goes back)
+"""
+
+INFO_STYLE, SKIP_STYLE = "italic dim", "dim strike"
+
+
+def _style(skip) -> str:
+    if skip is None:
+        return ""
+    return INFO_STYLE if skip.winner is None else SKIP_STYLE
+
+
+# ---- small modal screens
+
+
+class TextScreen(ModalScreen):
+    """Read-only text: help, sync reports."""
+
+    BINDINGS = [Binding("escape,q,enter", "dismiss", "Close")]
+    DEFAULT_CSS = """
+    TextScreen { align: center middle; }
+    TextScreen > VerticalScroll { width: 90%; height: auto; max-height: 80%;
+        border: round $accent; padding: 0 1; background: $surface; }
+    """
+
+    def __init__(self, title: str, text: str):
+        super().__init__()
+        self.title_text, self.body = title, text
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll() as box_:
+            box_.border_title = self.title_text
+            yield Static(Text(self.body))
+
+    def action_dismiss(self):
+        self.dismiss()
+
+
+class ChoiceScreen(ModalScreen[str | None]):
+    """A question with buttons; dismissed with the chosen button's id."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    ChoiceScreen { align: center middle; }
+    ChoiceScreen > Vertical { width: auto; height: auto; border: round $warning;
+        padding: 1 2; background: $surface; }
+    ChoiceScreen Horizontal { height: auto; margin-top: 1; }
+    ChoiceScreen Button { margin-right: 1; }
+    """
+
+    def __init__(self, question: str, choices: list[tuple[str, str]]):
+        super().__init__()
+        self.question, self.choices = question, choices
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self.question)
+            with Horizontal():
+                for key, label in self.choices:
+                    yield Button(label, id=key, variant="error" if key != "keep" else "default")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        self.dismiss(None if event.button.id == "keep" else event.button.id)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class FormScreen(ModalScreen):
+    """Edit the fields of form.FIELDS.  save(fields) returns an error
+    message, or None when saved."""
+
+    BINDINGS = [Binding("ctrl+s", "save", "Save"), Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    FormScreen { align: center middle; }
+    FormScreen > VerticalScroll { width: 90%; max-width: 110; height: auto; max-height: 95%;
+        border: round $accent; padding: 0 1; background: $surface; }
+    FormScreen .row { height: auto; margin-top: 1; }
+    FormScreen .row Label { width: 16; }
+    FormScreen Input { border: none; height: 1; width: 1fr; padding: 0 1; background: $boost; }
+    FormScreen Input:focus { border: none; background: $primary 30%; }
+    FormScreen TextArea:focus { border: none; }
+    FormScreen TextArea { height: 4; width: 1fr; border: none; background: $boost; }
+    FormScreen #hint { color: $text-muted; height: 1; margin-top: 1; }
+    FormScreen #error { color: $error; height: auto; }
+    FormScreen .buttons { height: auto; margin-top: 1; }
+    FormScreen Button { margin-right: 1; }
+    """
+
+    def __init__(self, title: str, fields: dict[str, str], save: Callable[[dict], str | None]):
+        super().__init__()
+        self.title_text, self.fields, self.save = title, fields, save
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll() as box_:
+            box_.border_title = self.title_text
+            for name, label in form.FIELDS:
+                with Horizontal(classes="row"):
+                    yield Label(label)
+                    if name == "description":
+                        yield TextArea(self.fields.get(name, ""), id=f"f-{name}")
+                    else:
+                        yield Input(self.fields.get(name, ""), id=f"f-{name}",
+                                    placeholder=form.HINTS.get(name, ""))
+            yield Label("", id="hint")
+            yield Label("", id="error")
+            with Horizontal(classes="buttons"):
+                yield Button("Save (ctrl+s)", id="save", variant="primary")
+                yield Button("Cancel (esc)", id="cancel")
+
+    def values(self) -> dict[str, str]:
+        out = {}
+        for name, _ in form.FIELDS:
+            widget = self.query_one(f"#f-{name}")
+            out[name] = widget.text if isinstance(widget, TextArea) else widget.value
+        return out
+
+    def on_mount(self):
+        self.query_one("#f-title").focus()
+
+    def on_descendant_focus(self, event):
+        name = (event.widget.id or "").removeprefix("f-")
+        self.query_one("#hint", Label).update(form.HINTS.get(name, ""))
+
+    def on_input_submitted(self, _event):
+        self.action_save()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "save":
+            self.action_save()
+        else:
+            self.action_cancel()
+
+    def action_save(self):
+        error = self.save(self.values())
+        if error:
+            self.query_one("#error", Label).update(error)
+        else:
+            self.dismiss(True)
+
+    def action_cancel(self):
+        self.dismiss(False)
+
+
+# ---- event details
+
+
+class EventScreen(Screen):
+    """Full details of one occurrence."""
+
+    BINDINGS = [
+        Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("e", "app.edit(False)", "Edit"),
+        Binding("E", "app.edit(True)", "Edit occurrence"),
+        Binding("x", "app.remove", "Remove"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll():
+            yield Static(id="detail")
+        yield Footer()
+
+    def on_screen_resume(self):
+        self.refresh_detail()
+
+    def on_mount(self):
+        self.refresh_detail()
+
+    def refresh_detail(self):
+        occ = self.app.selected()
+        if occ is None:
+            self.app.pop_screen()
+            return
+        self.query_one("#detail", Static).update(Text(self.app.render_occ("detail", occ)))
+
+
+# ---- the calendar
+
+
+class TimelessTUI(App):
+    TITLE = "timeless"
+    CSS = """
+    #heading { padding: 0 1; background: $boost; text-style: bold; }
+    #body { padding: 0 1; }
+    """
+    BINDINGS = [
+        Binding("d", "view('day')", "Day"),
+        Binding("w", "view('week')", "Week"),
+        Binding("m", "view('month')", "Month"),
+        Binding("left,h", "move('day', -1)", "-day", show=False),
+        Binding("right,l", "move('day', 1)", "+day", show=False),
+        Binding("left_square_bracket", "move('week', -1)", "-week", show=False),
+        Binding("right_square_bracket", "move('week', 1)", "+week", show=False),
+        Binding("left_curly_bracket", "move('month', -1)", "-month", show=False),
+        Binding("right_curly_bracket", "move('month', 1)", "+month", show=False),
+        Binding("up,k", "select(-1)", "Previous", show=False),
+        Binding("down,j", "select(1)", "Next", show=False),
+        Binding("t", "today", "Today"),
+        Binding("enter", "open", "Open"),
+        Binding("n", "new", "New"),
+        Binding("e", "edit(False)", "Edit"),
+        Binding("E", "edit(True)", "Edit occ.", show=False),
+        Binding("x", "remove", "Remove", show=False),
+        Binding("c", "sync(True, False, True)", "Check"),
+        Binding("p", "sync(True, False, False)", "Pull", show=False),
+        Binding("u", "sync(False, True, False)", "Push", show=False),
+        Binding("s", "sync(True, True, False)", "Sync"),
+        Binding("r", "reload", "Reload", show=False),
+        Binding("question_mark", "help", "Help"),
+        Binding("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, settings: Settings, day: date, view: str = "week",
+                 clock: Callable[[], datetime] | None = None):
+        super().__init__()
+        self.settings = settings
+        self.tz = settings.timezone
+        self.zone = ZoneInfo(self.tz)
+        self.clock = clock or (lambda: datetime.now(self.zone))
+        self.store = Store(settings.database)
+        self.renderer = Renderer(settings.template_dirs, settings.templates)
+        self.view, self.day, self.sel = view, day, 0
+        self.days: list[date] = []
+        self.occs: list[list[Occurrence]] = []
+        self.skips: dict = {}
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(id="heading")
+        with VerticalScroll():
+            yield Static(id="body")
+        yield Footer()
+
+    def on_mount(self):
+        self.reload()
+
+    CALENDAR_ONLY = {"view", "move", "select", "today", "open", "new"}
+
+    def check_action(self, action: str, parameters) -> bool | None:
+        """Keep calendar keys from acting behind other screens."""
+        if isinstance(self.screen, ModalScreen):
+            return False
+        if isinstance(self.screen, EventScreen) and action in self.CALENDAR_ONLY:
+            return False
+        return True
+
+    def on_resize(self, _event):
+        if self.days:
+            self.draw()
+
+    # data
+
+    def reload(self):
+        week_start = self.settings.week_start
+        if self.view == "day":
+            self.days = [self.day]
+        elif self.view == "week":
+            self.days = query.week_days(self.day, week_start)
+        else:
+            self.days = [d for row in query.month_grid(self.day, week_start) for d in row]
+        found = query.window(self.store.events(), *query.span_bounds(self.days, self.tz))
+        self.occs = query.per_day(found, self.tz, self.days)
+        self.skips = {(o.event.uid, o.start): s for o, s in zip(found, attend.skipped(found))}
+        self.sel = max(0, min(self.sel, len(self.todays()) - 1))
+        self.draw()
+
+    def todays(self) -> list[Occurrence]:
+        return self.occs[self.days.index(self.day)] if self.day in self.days else []
+
+    def selected(self) -> Occurrence | None:
+        todays = self.todays()
+        return todays[self.sel] if 0 <= self.sel < len(todays) else None
+
+    def skip_of(self, occ: Occurrence):
+        return self.skips.get((occ.event.uid, occ.start))
+
+    def render_occ(self, template: str, occ: Occurrence) -> str:
+        return self.renderer.render(template, context(occ, self.tz, self.clock(),
+                                                      self.skip_of(occ)))
+
+    # drawing
+
+    def draw(self):
+        heading = {
+            "day": f"Day  {self.day:%A %Y-%m-%d}",
+            "week": f"Week  {self.days[0]:%a %Y-%m-%d} – {self.days[-1]:%a %Y-%m-%d}",
+            "month": f"Month  {self.day:%B %Y}",
+        }[self.view]
+        self.query_one("#heading", Static).update(f"{heading}    [dim]? for keys[/]")
+        draw = {"day": self.draw_day, "week": self.draw_week, "month": self.draw_month}
+        self.query_one("#body", Static).update(draw[self.view]())
+
+    def _line(self, template: str, occ: Occurrence, selected: bool) -> Text:
+        text = Text(self.render_occ(template, occ), style=_style(self.skip_of(occ)))
+        if selected:
+            text.stylize("reverse")
+        return text
+
+    def draw_day(self):
+        todays = self.todays()
+        if not todays:
+            return Text("nothing scheduled  (n to add an event)", style="dim")
+        lines = []
+        for i, occ in enumerate(todays):
+            lines.append(self._line("tui-day", occ, i == self.sel))
+            lines.append(Text(""))
+        return Group(*lines)
+
+    def _day_header(self, day: date, fmt: str) -> Text:
+        style = "bold reverse" if day == self.day else "bold"
+        if day == self.clock().date():
+            style += " underline"
+        return Text(day.strftime(fmt), style=style)
+
+    def draw_week(self):
+        table = Table(box=box.SIMPLE_HEAD, expand=True, padding=(0, 1))
+        for day in self.days:
+            table.add_column(self._day_header(day, "%a %d"), no_wrap=True,
+                             overflow="ellipsis", ratio=1)
+        cells = []
+        for day, occs in zip(self.days, self.occs):
+            lines = [self._line("tui-week", o, day == self.day and i == self.sel)
+                     for i, o in enumerate(occs)]
+            cells.append(Text("\n").join(lines) if lines else Text(""))
+        table.add_row(*cells)
+        return table
+
+    def draw_month(self):
+        rows = [self.days[i:i + 7] for i in range(0, len(self.days), 7)]
+        # borders and heading take 3 lines, each row its lines plus a rule
+        height = self.query_one(VerticalScroll).size.height or self.size.height - 3
+        per_cell = max(1, (height - 3) // len(rows) - 2)
+        table = Table(box=box.SQUARE, expand=True, show_lines=True, padding=(0, 1))
+        for day in rows[0]:
+            table.add_column(f"{day:%a}", no_wrap=True, overflow="ellipsis", ratio=1)
+        for row in rows:
+            cells = []
+            for day in row:
+                occs = self.occs[self.days.index(day)]
+                head = self._day_header(day, "%d")
+                if day.month != self.day.month:
+                    head.stylize("dim")
+                lines = [head]
+                shown = occs if len(occs) <= per_cell else occs[:per_cell - 1]
+                lines += [self._line("tui-month", o, False) for o in shown]
+                if len(shown) < len(occs):
+                    lines.append(Text(f"+{len(occs) - len(shown)} more", style="dim"))
+                lines += [Text("")] * (per_cell + 1 - len(lines))
+                cells.append(Text("\n").join(lines))
+            table.add_row(*cells)
+        return table
+
+    # navigation
+
+    def go(self, day: date, view: str | None = None):
+        if day != self.day:
+            self.sel = 0
+        self.day = day
+        self.view = view or self.view
+        self.reload()
+
+    def action_view(self, view: str):
+        self.go(self.day, view)
+
+    def action_move(self, unit: str, n: int):
+        self.go(query.step(self.day, unit, n))
+
+    def action_today(self):
+        self.go(self.clock().date())
+
+    def action_select(self, n: int):
+        if self.view == "month":
+            self.go(query.step(self.day, "week", n))
+            return
+        self.sel = max(0, min(self.sel + n, len(self.todays()) - 1))
+        self.draw()
+
+    def action_open(self):
+        if self.view == "month":
+            self.go(self.day, "day")
+        elif self.selected() is not None:
+            self.push_screen(EventScreen())
+
+    def action_reload(self):
+        self.reload()
+
+    def action_help(self):
+        self.push_screen(TextScreen("keys", HELP))
+
+    # editing
+
+    def _saver(self, event, before, on=None):
+        def save(after):
+            try:
+                saved = form.save(self.store, event, before, after, self.clock(), self.tz, on)
+            except (ValueError, KeyError, LookupError) as err:
+                self.reload()  # drop half-applied changes to the loaded event
+                return str(err.args[0]) if err.args else str(err)
+            start = saved.start.replace(tzinfo=saved.zone).astimezone(self.zone)
+            self.day = start.date()
+            self.reload()
+            for i, occ in enumerate(self.todays()):
+                if occ.event.uid == saved.uid:
+                    self.sel = i
+            self.draw()
+            return None
+        return save
+
+    def action_new(self):
+        hour = self.clock().hour + 1 if self.day == self.clock().date() else 9
+        start = datetime.combine(self.day, time(min(hour, 23)))
+        fields = form.blank(start)
+        self.push_screen(FormScreen("new event", fields, self._saver(None, fields)))
+
+    def action_edit(self, occurrence: bool):
+        occ = self.selected()
+        if occ is None:
+            self.notify("no event selected", severity="warning")
+            return
+        event = self.store.get(occ.event.uid)
+        if occurrence and event.rrule:
+            fields = form.values(event, occ.recurrence_id)
+            title = f"edit {event.title!r} on {occ.recurrence_id:%a %Y-%m-%d} only"
+            save = self._saver(event, fields, occ.recurrence_id)
+        else:
+            fields = form.values(event)
+            title = f"edit {event.title!r}" + (" (whole series)" if event.rrule else "")
+            save = self._saver(event, fields)
+        self.push_screen(FormScreen(title, fields, save))
+
+    def action_remove(self):
+        occ = self.selected()
+        if occ is None:
+            return
+        event = occ.event
+        choices = [("series", "Whole series"), ("one", "This occurrence")] if event.rrule \
+            else [("series", "Remove")]
+        choices.append(("keep", "Keep"))
+
+        def done(choice):
+            if choice == "series":
+                self.store.delete(event.uid)
+            elif choice == "one":
+                edit.cancel(event, [f"{occ.recurrence_id:%Y-%m-%d %H:%M}"], self.clock())
+                self.store.save(event)
+            if choice:
+                self.notify(f"removed {event.title!r}" + (" on that day" if choice == "one" else ""))
+                if isinstance(self.screen, EventScreen):
+                    self.pop_screen()
+                self.reload()
+
+        self.push_screen(ChoiceScreen(f"Remove {event.title!r}?", choices), done)
+
+    # sync
+
+    def action_sync(self, pull: bool, push: bool, dry_run: bool):
+        if not self.settings.endpoints:
+            self.notify("no endpoints configured", severity="error")
+            return
+        what = "checking" if dry_run else "pulling" if not push else "pushing" if not pull \
+            else "syncing"
+        self.notify(f"{what} {', '.join(self.settings.endpoints)} …")
+        self.run_sync(pull, push, dry_run)
+
+    @work(thread=True, exclusive=True, group="sync")
+    def run_sync(self, pull: bool, push: bool, dry_run: bool):
+        lines = []
+        try:
+            with Store(self.settings.database) as store:
+                reports = sync.run(store, self.settings, self.clock(), dry_run=dry_run,
+                                   pull=pull, push=push)
+            for rep in reports:
+                lines.append(("(dry run) " if dry_run else "") + rep.summary())
+                lines += [f"  {note}" for note in rep.notes]
+        except Exception as err:  # any failure is reported, not fatal to the UI
+            lines.append(f"error: {err}")
+        self.call_from_thread(self.sync_done, "check" if dry_run else "sync", lines)
+
+    def sync_done(self, title: str, lines: list[str]):
+        self.reload()
+        self.push_screen(TextScreen(title, "\n".join(lines) or "nothing to do"))
+
+    def on_unmount(self):
+        self.store.close()
+
+
+def run(settings: Settings, day: date, view: str = "week"):
+    TimelessTUI(settings, day, view).run()

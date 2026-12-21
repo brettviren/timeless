@@ -1,0 +1,68 @@
+# The interactive calendar
+
+```
+uv tool install 'timeless[google,tui] @ git+https://github.com/brettviren/timeless'
+timeless tui                 # this week
+timeless tui -v month 2027-03-01
+```
+
+## Views
+
+- **day**: each meeting with its time, title, location, Zoom, how it
+  repeats, tags, importance and where it came from
+- **week**: seven columns with the time and title of each meeting
+- **month**: a grid with the hour and title of as many meetings as fit
+  in each day, and "+N more" when some don't
+
+Meetings you don't attend are in italics, and meetings you would skip
+for a more important one are struck through (see
+[attendance](attendance.md)).
+
+Press `enter` on a meeting for all its details.  In the month view,
+`enter` opens the day.
+
+## Keys
+
+| keys             | what                                             |
+|------------------|--------------------------------------------------|
+| `d` `w` `m`      | day, week, month view                            |
+| `←` `→` (`h` `l`)| a day back, forward                              |
+| `[` `]`          | a week back, forward                             |
+| `{` `}`          | a month back, forward                            |
+| `t`              | today                                            |
+| `↑` `↓` (`k` `j`)| the previous, next meeting of the day (in the month view, a week) |
+| `enter`          | open the meeting (or, in the month view, the day) |
+| `n`              | new event on the selected day                    |
+| `e`              | edit the meeting (for a repeating one, the whole series) |
+| `E`              | edit only this occurrence of a repeating meeting |
+| `x`              | remove the meeting, or one occurrence of it      |
+| `c`              | check: what a sync would change, changing nothing |
+| `p` `u` `s`      | pull, push, sync all endpoints                   |
+| `r`              | reload                                           |
+| `?`              | list the keys                                    |
+| `q`, `escape`    | quit, or go back                                 |
+
+The moves work in every view, so you can, for example, step a week
+at a time through the day view.
+
+## Editing
+
+`n`, `e` and `E` open a form.  The fields take the same input as the
+command line: start times like `tue 14:00` (a date alone makes an
+all-day event), durations like `1h30m`, space separated tags, an
+attendance marker like `no` or `yes 8`, and a raw RRULE for repetition.
+Save with `ctrl+s` (or `enter` in a field) and cancel with `escape`.
+Only the fields you change are applied.  If a field doesn't make sense,
+the form says why and stays open.
+
+## Changing what the views show
+
+Each view's lines come from a template: `tui-day`, `tui-week`,
+`tui-month`, and `detail` for a meeting's details.  Override any of
+them like other [templates](meeting-links.md), for example in the
+config file:
+
+```toml
+[templates]
+tui-week = "{{ start.strftime('%H:%M') }} {{ title }}{% if location %} @{{ location }}{% endif %}"
+```

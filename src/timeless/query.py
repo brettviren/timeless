@@ -1,5 +1,6 @@
 """Find occurrences of events in time windows."""
 
+import calendar
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -42,26 +43,67 @@ def day_bounds(day: date, tz: str) -> tuple[datetime, datetime]:
 
 
 def week_bounds(day: date, tz: str, week_start: int = 0) -> tuple[datetime, datetime]:
+    return span_bounds(week_days(day, week_start), tz)
+
+
+UNITS = ("day", "week", "month")
+
+
+def step(day: date, unit: str, n: int = 1) -> date:
+    """day moved by n days, weeks or months (keeping the day of the month
+    where it exists, else the month's last day)."""
+    if unit == "day":
+        return day + timedelta(days=n)
+    if unit == "week":
+        return day + timedelta(weeks=n)
+    if unit != "month":
+        raise ValueError(f"unknown step {unit!r}: one of {', '.join(UNITS)}")
+    months = day.year * 12 + day.month - 1 + n
+    year, month = divmod(months, 12)
+    last = calendar.monthrange(year, month + 1)[1]
+    return date(year, month + 1, min(day.day, last))
+
+
+def week_days(day: date, week_start: int = 0) -> list[date]:
+    """The seven days of the week containing day."""
     first = day - timedelta(days=(day.weekday() - week_start) % 7)
-    start, _ = day_bounds(first, tz)
-    end, _ = day_bounds(first + timedelta(days=7), tz)
-    return start, end
+    return [first + timedelta(days=i) for i in range(7)]
+
+
+def month_grid(day: date, week_start: int = 0) -> list[list[date]]:
+    """Whole weeks covering the month of day, as rows of seven days."""
+    first = day.replace(day=1)
+    last = step(first, "month") - timedelta(days=1)
+    rows = [week_days(first, week_start)]
+    while rows[-1][-1] < last:
+        rows.append([d + timedelta(days=7) for d in rows[-1]])
+    return rows
+
+
+def span_bounds(days: list[date], tz: str) -> tuple[datetime, datetime]:
+    """Aware bounds from the start of the first day to the end of the last."""
+    return day_bounds(days[0], tz)[0], day_bounds(days[-1], tz)[1]
+
+
+def per_day(occs: list[Occurrence], tz: str, days: list[date]) -> list[list[Occurrence]]:
+    """For each day of zone tz, the occurrences overlapping it."""
+    out = []
+    for day in days:
+        lo, hi = day_bounds(day, tz)
+        out.append([o for o in occs if o.start < hi and o.end > lo])
+    return out
 
 
 def by_day(occs: list[Occurrence], tz: str, start: datetime,
            end: datetime) -> list[tuple[date, list[Occurrence]]]:
     """Group occurrences under each day in [start, end) of zone tz that
     they overlap.  Days with nothing are left out."""
-    out = []
+    days = []
     day = start.astimezone(ZoneInfo(tz)).date()
-    while True:
-        lo, hi = day_bounds(day, tz)
-        if lo >= end:
-            return out
-        todays = [o for o in occs if o.start < hi and o.end > lo]
-        if todays:
-            out.append((day, todays))
+    while day_bounds(day, tz)[0] < end:
+        days.append(day)
         day += timedelta(days=1)
+    return [(d, group) for d, group in zip(days, per_day(occs, tz, days)) if group]
 
 
 def filtered(store: Store, where: str | None = None) -> list[Event]:

@@ -1,0 +1,107 @@
+import asyncio
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+pytest.importorskip("textual")
+
+from timeless.config import Settings  # noqa: E402
+from timeless.model import Event  # noqa: E402
+from timeless.store import Store  # noqa: E402
+from timeless.tui import EventScreen, FormScreen, TextScreen, TimelessTUI  # noqa: E402
+
+TZ = "America/New_York"
+NOW = datetime(2026, 12, 21, 9, 0, tzinfo=ZoneInfo(TZ))
+
+
+@pytest.fixture
+def settings(tmp_path):
+    with Store(tmp_path / "t.db") as store:
+        store.save(Event("Group meeting", datetime(2026, 12, 22, 14), TZ, rrule="FREQ=WEEKLY",
+                         location="Rm 1", meta={"attend": "3"}))
+        store.save(Event("Review", datetime(2026, 12, 22, 14, 30), TZ, meta={"attend": "8"}))
+        store.save(Event("Party", datetime(2027, 1, 15, 18), TZ))
+    return Settings(database=tmp_path / "t.db", timezone=TZ, endpoints={
+        "agenda": {"type": "org", "path": str(tmp_path / "a.org"), "direction": "push"}})
+
+
+def drive(settings, keys, check, view="week"):
+    async def go():
+        app = TimelessTUI(settings, date(2026, 12, 21), view, clock=lambda: NOW)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await check(app, pilot, keys)
+    asyncio.run(go())
+
+
+def text_of(app):
+    from rich.console import Console
+    console = Console(width=300, record=True, file=open("/dev/null", "w"))
+    console.print(app.query_one("#body").content)
+    return console.export_text()
+
+
+def test_views_and_navigation(settings):
+    async def check(app, pilot, _):
+        out = text_of(app)
+        assert "Group meeting" in out and "Review" in out and "Party" not in out
+        await pilot.press("right", "d")                 # Tue, day view
+        assert app.view == "day" and app.day == date(2026, 12, 22)
+        out = text_of(app)
+        assert "@ Rm 1" in out and "skip for Review" in out and "importance 3" in out
+        await pilot.press("right_curly_bracket")        # a month on
+        assert app.day == date(2027, 1, 22)
+        await pilot.press("left_square_bracket", "m")   # a week back, month view
+        assert app.day == date(2027, 1, 15) and "Party" in text_of(app)
+        await pilot.press("enter")
+        assert app.view == "day" and "Party" in text_of(app)
+        await pilot.press("t")
+        assert app.day == date(2026, 12, 21)
+    drive(settings, [], check)
+
+
+def test_event_view_and_edit(settings):
+    async def check(app, pilot, _):
+        await pilot.press("right", "down", "enter")
+        assert isinstance(app.screen, EventScreen) and app.selected().event.title == "Review"
+        await pilot.press("e")
+        assert isinstance(app.screen, FormScreen)
+        app.screen.query_one("#f-title").value = "Design review"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, EventScreen)
+        assert app.store.resolve("design").title == "Design review"
+        await pilot.press("escape", "n")
+        app.screen.query_one("#f-title").value = "Lunch"
+        app.screen.query_one("#f-start").value = "2026-12-22 12:00"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert app.store.resolve("lunch").start == datetime(2026, 12, 22, 12)
+        assert app.day == date(2026, 12, 22) and app.selected().event.title == "Lunch"
+        await pilot.press("n")
+        app.screen.query_one("#f-start").value = "whenever"
+        app.screen.query_one("#f-title").value = "Bad"
+        await pilot.press("ctrl+s")
+        assert isinstance(app.screen, FormScreen)
+        assert str(app.screen.query_one("#error").content)
+    drive(settings, [], check)
+
+
+def test_remove_occurrence(settings):
+    async def check(app, pilot, _):
+        await pilot.press("right", "x")
+        await pilot.click("#one")
+        await pilot.pause()
+        assert datetime(2026, 12, 22, 14) in app.store.resolve("group").exdates
+    drive(settings, [], check)
+
+
+def test_sync(settings, tmp_path):
+    async def check(app, pilot, _):
+        await pilot.press("s")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, TextScreen) and "agenda push" in app.screen.body
+        assert "Group meeting" in (tmp_path / "a.org").read_text()
+    drive(settings, [], check)

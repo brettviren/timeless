@@ -30,7 +30,8 @@ uv tool install 'timeless[google] @ git+https://github.com/brettviren/timeless'
 timeless --help
 ```
 
-Leave out `[google]` if you don't need Google Calendar.
+Leave out `[google]` if you don't need Google Calendar.  Add `tui`, as
+in `timeless[google,tui]`, for the interactive `timeless tui`.
 
 To upgrade later, run `uv tool upgrade timeless`.
 
@@ -72,6 +73,7 @@ https://zoom.us/j/123456789?pwd=AbC
 | `tag`      | `add`, `remove`, `nest`, `unnest`, `list`, `check` tags   |
 | `import`   | import an Indico event by URL                            |
 | `poll`     | `show` a when2meet poll, `fill` in your availability     |
+| `tui`      | browse day/week/month views, edit and sync interactively |
 | `sync`     | synchronize with configured endpoints                    |
 | `admin`    | rarely used commands: `info`, `templates`, `endpoints`, `auth`, `remote`, `reset`, `restore`, `purge`, `dump` |
 
@@ -117,3 +119,4 @@ redact = "personal"
 - [Google Calendar with a shared or verified client](docs/howtos/google-calendar-verified.md)
 - [Indico](docs/howtos/indico.md)
 - [when2meet polls](docs/howtos/when2meet.md)
+- [The interactive calendar](docs/howtos/tui.md)

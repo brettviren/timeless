@@ -1,0 +1,10 @@
+{% if all_day %}all day     {% else %}{{ start.strftime('%H:%M') }}-{{ end.strftime('%H:%M') }} {% endif %} {{ title }}{% if attend == 'no' %}  [info]{% elif skipped_for %}  [skip for {{ skipped_for }}]{% endif %}
+
+{% set extras = [] %}
+{% if location %}{% set _ = extras.append('@ ' ~ location) %}{% endif %}
+{% if meta.zoom.id or meta.zoom.url %}{% set _ = extras.append('zoom') %}{% endif %}
+{% if recurring %}{% set _ = extras.append(repeats) %}{% endif %}
+{% if tags %}{% set _ = extras.append('#' ~ tags|join(' #')) %}{% endif %}
+{% if importance != 5 %}{% set _ = extras.append('importance ' ~ importance) %}{% endif %}
+{% if origin != 'cli' %}{% set _ = extras.append('from ' ~ origin) %}{% endif %}
+{% if extras %}            {{ extras|join('  ·  ') }}{% endif %}
