@@ -7,6 +7,7 @@ tui-day, tui-week, tui-month and detail templates, and changes go
 through form, edit and sync.
 """
 
+import textwrap
 from collections.abc import Callable
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
@@ -22,7 +23,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
 
-from . import attend, edit, form, query, sync
+from . import attend, edit, form, query, sync, timeline
 from .config import Settings
 from .model import Occurrence
 from .render import Renderer, context
@@ -32,6 +33,7 @@ HELP = """\
 Views          d day   w week   m month   enter open (event, or day from month)
 Move           ← → (h l) day   [ ] week   { } month   t today
 Select         ↑ ↓ (k j) event in the day (week rows in the month view)
+Timeline       v list or timeline (day and week)   J K (shift ↓ ↑) scroll an hour
 Events         n new   e edit   E edit this occurrence only   x remove
 Sync           c check for remote changes   p pull   u push   s sync
 Other          r reload   ? help   q quit (escape goes back)
@@ -279,6 +281,9 @@ class TimelessTUI(App):
         Binding("u", "sync(False, True, False)", "Push", show=False),
         Binding("s", "sync(True, True, False)", "Sync"),
         Binding("r", "reload", "Reload", show=False),
+        Binding("v", "toggle_layout", "List/Timeline"),
+        Binding("shift+down,J", "scroll_window(1)", "Later", show=False),
+        Binding("shift+up,K", "scroll_window(-1)", "Earlier", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
@@ -294,6 +299,9 @@ class TimelessTUI(App):
         self.renderer = Renderer(settings.template_dirs, settings.templates)
         self.view, self.day, self.sel = view, day, 0
         self.ref_time = time(9)  # time of day the event view keeps to across days
+        self.timeline = False    # day and week as a timeline rather than a list
+        self.window = timeline.DEFAULT_START
+        self.fits = True         # whether the last timeline asked for fit
         self.days: list[date] = []
         self.occs: list[list[Occurrence]] = []
         self.skips: dict = {}
@@ -308,7 +316,8 @@ class TimelessTUI(App):
     def on_mount(self):
         self.reload()
 
-    CALENDAR_ONLY = {"view", "move", "select", "today", "open", "new"}
+    CALENDAR_ONLY = {"view", "move", "select", "today", "open", "new", "toggle_layout",
+                     "scroll_window"}
 
     def check_action(self, action: str, parameters) -> bool | None:
         """Keep calendar keys from acting behind other screens."""
@@ -360,9 +369,13 @@ class TimelessTUI(App):
             "week": f"Week  {self.days[0]:%a %Y-%m-%d} – {self.days[-1]:%a %Y-%m-%d}",
             "month": f"Month  {self.day:%B %Y}",
         }[self.view]
-        self.query_one("#heading", Static).update(f"{heading}    [dim]? for keys[/]")
         draw = {"day": self.draw_day, "week": self.draw_week, "month": self.draw_month}
+        self.fits = True
         self.query_one("#body", Static).update(draw[self.view]())
+        if self.timeline and self.view != "month":
+            heading += f"    [dim]{self.window_note}[/]" if self.fits \
+                else "    [dim]list: too short for a timeline[/]"
+        self.query_one("#heading", Static).update(f"{heading}    [dim]? for keys[/]")
         if isinstance(self.screen, EventScreen):
             self.screen.refresh_detail()
 
@@ -373,6 +386,8 @@ class TimelessTUI(App):
         return text
 
     def draw_day(self):
+        if self.timeline and (grid := self.draw_timeline("tui-day")) is not None:
+            return grid
         todays = self.todays()
         if not todays:
             return Text("nothing scheduled  (n to add an event)", style="dim")
@@ -389,6 +404,8 @@ class TimelessTUI(App):
         return Text(day.strftime(fmt), style=style)
 
     def draw_week(self):
+        if self.timeline and (grid := self.draw_timeline("tui-week")) is not None:
+            return grid
         table = Table(box=box.SIMPLE_HEAD, expand=True, padding=(0, 1))
         for day in self.days:
             table.add_column(self._day_header(day, "%a %d"), no_wrap=True,
@@ -400,6 +417,92 @@ class TimelessTUI(App):
             cells.append(Text("\n").join(lines) if lines else Text(""))
         table.add_row(*cells)
         return table
+
+    def draw_timeline(self, template: str):
+        """The days as columns of lines, one per scale minutes, each event a
+        block as long as it lasts.  None if the window doesn't fit."""
+        area = self.query_one(VerticalScroll).size
+        height = area.height or self.size.height - 3
+        width = (area.width or self.size.width) - 3
+        week = len(self.days) > 1
+        has_all_day = any(o.event.all_day for occs in self.occs for o in occs)
+        reserved = 2 + has_all_day + 2 * week
+        scale = timeline.scale_for(height - reserved)
+        if scale is None:
+            self.fits = False
+            return None
+        days = [timeline.layout(occs, day, self.tz, scale, self.window)
+                for day, occs in zip(self.days, self.occs)]
+        end = self.window + timeline.HOURS * 60
+        self.window_note = (f"{self.window // 60:02d}:00–{end // 60:02d}:00, "
+                            f"{scale} min a line   J K scroll   v list")
+        gutter, col = 8, (width - 8) // len(days)
+        selected = self.selected()
+        rows = []
+
+        def row(label: Text | str, cells: list[Text]) -> Text:
+            out = Text(label) if isinstance(label, str) else label
+            out.truncate(gutter, pad=True)
+            for cell in cells:
+                cell.truncate(col, overflow="ellipsis", pad=True)
+                out.append_text(cell)
+            return out
+
+        if week:
+            rows.append(row("", [Text(" ") + self._day_header(d.day, "%a %d") for d in days]))
+            rows.append(Text("─" * (gutter + col * len(days)), style="dim"))
+        if has_all_day:
+            rows.append(row(Text("all day", style="dim"), [Text(" ") + self._all_day(d, col)
+                                                           for d in days]))
+        rows.append(row("", [Text(f" ↑ {d.before} earlier" if d.before else "", style="dim")
+                             for d in days]))
+        cells = [self._timeline_cells(d, col - 1, template, selected) for d in days]
+        for line in range(days[0].lines):
+            label = days[0].label(line)
+            gut = Text(label, style="") if label.endswith(":00") \
+                else Text("   " + label[2:], style="dim")
+            rows.append(row(gut, [Text(" ") + c[line] for c in cells]))
+        rows.append(row("", [Text(f" ↓ {d.after} later" if d.after else "", style="dim")
+                             for d in days]))
+        return Text("\n").join(rows)
+
+    def _all_day(self, day: timeline.Day, width: int) -> Text:
+        if not day.all_day:
+            return Text("")
+        text = Text("▪ " + day.all_day[0].event.title, style=_style(self.skip_of(day.all_day[0])))
+        if len(day.all_day) > 1:
+            text.append(f" +{len(day.all_day) - 1}", style="dim")
+        return text
+
+    def _timeline_cells(self, day: timeline.Day, width: int, template: str,
+                        selected: Occurrence | None) -> list[Text]:
+        """One Text of the given width per line of the day."""
+        cells: dict[tuple[int, int], Text] = {}   # (line, lane) -> block text
+        for n, block in enumerate(sorted(day.blocks, key=lambda b: (b.top, b.lane))):
+            lane_width = max(1, width // block.lanes)
+            occ = block.occ
+            style = ("on grey23", "on grey30")[n % 2] + " " + _style(self.skip_of(occ))
+            if selected is not None and query.order(occ) == query.order(selected):
+                style = "reverse"
+            words = self.render_occ(template, occ).splitlines()
+            if block.clipped_top:
+                words[0] = "↑ " + words[0]
+            content = [piece for line in words for piece in
+                       (textwrap.wrap(line.strip(), lane_width - 1) or [""])]
+            for i in range(block.height):
+                text = Text(" " + (content[i] if i < len(content) else ""), style=style)
+                text.truncate(lane_width, overflow="ellipsis", pad=True)
+                cells[block.top + i, block.lane] = text
+        out = []
+        for line in range(day.lines):
+            fill = "┈" if day.label(line).endswith(":00") else " "
+            lanes = day.lanes_at(line)
+            text = Text()
+            for lane in range(lanes):
+                blank = Text(fill * max(1, width // lanes), style="grey27")
+                text.append_text(cells.get((line, lane), blank))
+            out.append(text)
+        return out
 
     def draw_month(self):
         rows = [self.days[i:i + 7] for i in range(0, len(self.days), 7)]
@@ -449,6 +552,23 @@ class TimelessTUI(App):
             self.go(query.step(self.day, "week", n))
             return
         self.sel = max(0, min(self.sel + n, len(self.todays()) - 1))
+        self.follow()
+        self.draw()
+
+    def follow(self):
+        """Scroll the timeline window to the selected event."""
+        if self.selected() is not None:
+            self.window = timeline.follow(self.window, self.selected(), self.tz)
+
+    def action_toggle_layout(self):
+        self.timeline = not self.timeline
+        self.follow()
+        self.draw()
+
+    def action_scroll_window(self, hours: int):
+        if not self.timeline:
+            return
+        self.window = timeline.clamp_start(self.window + 60 * hours)
         self.draw()
 
     def action_open(self):
@@ -465,6 +585,7 @@ class TimelessTUI(App):
             self.ref_time = occ.start.astimezone(self.zone).time()
             keys = [query.order(o) for o in self.todays()]
             self.sel = keys.index(query.order(occ))
+            self.follow()
         self.draw()
 
     def neighbor_of(self, forward: bool) -> Occurrence | None:

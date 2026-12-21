@@ -14,6 +14,19 @@ timeless tui -v month 2027-03-01
 - **month**: a grid with the hour and title of as many meetings as fit
   in each day, and "+N more" when some don't
 
+## Timeline
+
+Press `v` in the day or week view to switch between the list and a
+timeline.  The timeline shows 8 hours of the day, each line 15, 30 or
+60 minutes: the finest that fits the terminal.  If even 60 minutes a
+line doesn't fit, you get the list, and the heading says so.  Each
+meeting is a block as long as it lasts.  Meetings that overlap sit
+side by side.  All-day events are on a line of their own above.
+
+`J` and `K` (or shift `↓` `↑`) scroll the 8 hours an hour later or
+earlier.  "↑ N earlier" and "↓ N later" count each day's meetings
+outside the window.  Selecting a meeting with `↑` `↓` scrolls to it.
+
 Meetings you don't attend are in italics, and meetings you would skip
 for a more important one are struck through (see
 [attendance](attendance.md)).  In the week view, ⓩ marks a meeting
@@ -45,6 +58,8 @@ the meetings just before and after it.  From there:
 | `[` `]`          | a week back, forward                             |
 | `{` `}`          | a month back, forward                            |
 | `t`              | today                                            |
+| `v`              | list or timeline (day and week views)            |
+| `J` `K`          | scroll the timeline an hour later, earlier       |
 | `↑` `↓` (`k` `j`)| the previous, next meeting of the day (in the month view, a week) |
 | `enter`          | open the meeting (or, in the month view, the day) |
 | `n`              | new event on the selected day                    |

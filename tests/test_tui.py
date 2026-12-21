@@ -26,10 +26,10 @@ def settings(tmp_path):
         "agenda": {"type": "org", "path": str(tmp_path / "a.org"), "direction": "push"}})
 
 
-def drive(settings, keys, check, view="week"):
+def drive(settings, keys, check, view="week", size=(140, 40)):
     async def go():
         app = TimelessTUI(settings, date(2026, 12, 21), view, clock=lambda: NOW)
-        async with app.run_test(size=(140, 40)) as pilot:
+        async with app.run_test(size=size) as pilot:
             await pilot.pause()
             await check(app, pilot, keys)
     asyncio.run(go())
@@ -132,3 +132,37 @@ def test_event_view_navigation(settings):
         await pilot.press("d")
         assert app.view == "day" and app.day == date(2027, 1, 12)
     drive(settings, [], check)
+
+
+def test_timeline(settings):
+    async def check(app, pilot, _):
+        await pilot.press("v")
+        out = text_of(app)
+        assert "08:00" in out and ":15" in out and "Group" in out and "Revi" in out
+        heading = str(app.query_one("#heading").content)
+        assert "08:00–16:00, 15 min a line" in heading
+        await pilot.press("J", "J", "J")
+        assert app.window == 11 * 60
+        assert "10:00" not in text_of(app) and "18:00" in text_of(app)
+        await pilot.press("K")
+        assert app.window == 10 * 60
+        await pilot.press("v")
+        assert ":15" not in text_of(app)
+    drive(settings, [], check)
+
+
+def test_timeline_follows_and_falls_back(settings):
+    async def check(app, pilot, _):
+        await pilot.press("v", "right", "d")
+        assert "↑ 1 earlier" not in text_of(app)
+        await pilot.press("K", "K", "K", "K", "K", "K", "K", "K")
+        assert app.window == 0 and "↓ 2 later" in text_of(app)
+        await pilot.press("down")                       # Review at 14:30: scrolled to
+        assert app.window == 7 * 60
+    drive(settings, [], check)
+
+    async def short(app, pilot, _):
+        await pilot.press("v")
+        assert "list: too short" in str(app.query_one("#heading").content)
+        assert ":15" not in text_of(app) and "Group" in text_of(app)
+    drive(settings, [], short, size=(140, 10))

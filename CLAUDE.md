@@ -47,6 +47,7 @@ Modules under `src/timeless/`, lowest layer first:
 - `edit.py` create/apply `Changes`, cancel/end/detach occurrences
 - `form.py` an event as text fields (values/blank) and saving an edited form: create, edit, edit one occurrence
 - `query.py` occurrence windows, next/day/week, day/week/month stepping and grids, rule filtering, target selection
+- `timeline.py` lays a day's occurrences on an 8 hour window of text lines (15/30/60 min a line): blocks, lanes per overlap group, all-day and out-of-window counts
 - `render.py` Jinja2 named templates (config inline → user dirs → `templates/*.j2`)
 - `http.py` stdlib HTTP, injected into endpoints so tests use `tests/fakehttp.py`
 - `when2meet.py` poll page parsing, best times, availability from events, saving
