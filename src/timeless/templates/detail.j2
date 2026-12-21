@@ -22,10 +22,13 @@
 {% if origin != 'cli' %}
   from:      {{ origin }}
 {% endif %}
+{% if own_color %}
+  color:     {{ color }}
+{% endif %}
 {% if location %}
   location:  {{ location }}
 {% endif %}
-{% for key, value in m|dictsort if key != 'attend' and not key.startswith('attend.') %}
+{% for key, value in m|dictsort if key not in ('attend', 'color') and not key.startswith('attend.') %}
   {{ key }}: {{ value }}
 {% endfor %}
 {% if description %}

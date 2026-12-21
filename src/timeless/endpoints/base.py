@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar
 
-from .. import attend, rules
+from .. import attend, color, rules
 from ..config import Settings
 from ..model import Event
 from ..store import Store
@@ -58,6 +58,8 @@ class Endpoint:
       redact     rule selecting pushed events that are sent only as busy
                  time: no title, details or metadata
       redact_title  title of redacted events (default "Busy")
+      color      color of the events from here (#rrggbb or a name),
+                 overriding any the source gives (see timeless.color)
       attend     attendance marker given to events first pulled from
                  here, e.g. "no" for a calendar you only read for
                  information (see timeless.attend)
@@ -85,6 +87,7 @@ class Endpoint:
         self.redact_title = config.get("redact_title", "Busy")
         self.attend = config.get("attend", "")
         attend.parse(self.attend)
+        self.color = color.parse(config["color"]) if config.get("color") else None
         direction = config.get("direction", self.default_direction)
         wanted = {"pull", "push"} if direction == "both" else {direction}
         if not wanted <= self.directions:

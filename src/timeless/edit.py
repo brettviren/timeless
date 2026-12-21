@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import attend, recur
+from . import attend, color, recur
 from .meta import parse_indico, parse_zoom
 from .model import Event, new_uid
 from .rules import check_tag
@@ -40,6 +40,7 @@ class Changes:
     url: str | None = None
     indico: str | None = None
     indico_password: str | None = None
+    color: str | None = None           # "" for the source's color
     meta: dict[str, str] = field(default_factory=dict)
     unset: list[str] = field(default_factory=list)
 
@@ -162,6 +163,10 @@ def _apply_meta(event: Event, ch: Changes):
         meta.update(parse_indico(ch.indico))
     if ch.indico_password is not None:
         meta["indico.password"] = ch.indico_password
+    if ch.color:
+        meta[color.KEY] = color.parse(ch.color)
+    elif ch.color is not None:
+        event.meta.pop(color.KEY, None)
     event.meta.update(meta)
     for key in ch.unset:
         matched = [k for k in event.meta if k == key or k.startswith(key + ".")]

@@ -8,7 +8,7 @@ Only fields that differ from what the form started with are applied.
 
 from datetime import datetime
 
-from . import attend, edit
+from . import attend, color, edit
 from .model import Event
 from .store import Store
 from .timeparse import format_duration
@@ -20,6 +20,7 @@ FIELDS = [
     ("location", "Location"),
     ("tags", "Tags"),
     ("attend", "Attend"),
+    ("color", "Color"),
     ("zoom", "Zoom"),
     ("url", "URL"),
     ("rrule", "Repeat (RRULE)"),
@@ -31,6 +32,7 @@ HINTS = {
     "duration": "e.g. 45m, 1h30m, 2d",
     "tags": "space separated",
     "attend": "yes or no and/or importance 0-9",
+    "color": "#rrggbb or a name like teal, tomato; empty for the source's color",
     "zoom": "meeting id or join URL",
     "rrule": "e.g. FREQ=WEEKLY;BYDAY=TU; empty for none",
 }
@@ -57,6 +59,7 @@ def values(event: Event, start: datetime | None = None) -> dict[str, str]:
         "location": event.location,
         "tags": " ".join(sorted(event.tags)),
         "attend": event.meta.get(attend.KEY, ""),
+        "color": event.meta.get(color.KEY, ""),
         "zoom": zoom,
         "url": event.meta.get("url", ""),
         "rrule": event.rrule or "",
@@ -84,6 +87,8 @@ def changes(before: dict[str, str], after: dict[str, str]) -> edit.Changes:
             ch.url = after["url"].strip()
         else:
             ch.unset.append("url")
+    if "color" in differs:
+        ch.color = after["color"].strip()
     if "rrule" in differs:
         ch.rrule = after["rrule"].strip()
     return ch

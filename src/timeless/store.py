@@ -304,6 +304,11 @@ class Store:
         with self.db:
             self.db.execute("DELETE FROM links WHERE endpoint=? AND uid=?", (endpoint, uid))
 
+    def origins(self) -> list[str]:
+        """The sources of the events held, sorted."""
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT origin FROM events WHERE deleted=0 ORDER BY origin")]
+
     def endpoint_usage(self, endpoint: str) -> dict[str, int]:
         """How much the store holds for an endpoint: links, events from it, state."""
         one = lambda sql: self.db.execute(sql, (endpoint,)).fetchone()[0]

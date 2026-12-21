@@ -1,6 +1,7 @@
 """The timeless command line interface.  No business logic lives here."""
 
 import json
+import sys
 from dataclasses import asdict
 from datetime import datetime
 from functools import cached_property, wraps
@@ -8,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import click
 
-from . import attend, edit, query, rules, sync, when2meet
+from . import attend, color, edit, query, rules, sync, term, when2meet
 from .endpoints import indico
 from .config import Settings, load_settings
 from .endpoints import EndpointError, endpoint_types
@@ -36,18 +37,42 @@ class App:
     def renderer(self) -> Renderer:
         return Renderer(self.settings.template_dirs, self.settings.templates)
 
+    @cached_property
+    def colors(self) -> dict[str, str]:
+        return color.for_store(self.settings, self.store)
+
+    @cached_property
+    def display(self) -> term.Display:
+        return term.detect(self.settings.display, tty=sys.stdout.isatty())
+
     @property
     def tz(self) -> str:
         return self.settings.timezone
 
     def render(self, template: str, item, skip=None) -> str:
-        return self.renderer.render(template, context(item, self.tz, self.now, skip))
+        return self.renderer.render(template, context(item, self.tz, self.now, skip,
+                                                      self.colors))
 
     def echo(self, template: str, item, indent: str = "", skip=None):
         """Print a rendering of item, unless it renders empty."""
         text = self.render(template, item, skip)
         if text.strip():
             click.echo(indent + text)
+
+    def show(self, template: str, item, indent: str = "", skip=None):
+        """Print a rendering of item in its color, after a swatch of it;
+        only the first line is colored."""
+        text = self.render(template, item, skip)
+        if text.strip():
+            click.echo(self.painted(text, item, indent), color=self.display.colored)
+
+    def painted(self, text: str, item, indent: str = "") -> str:
+        hex_ = context(item, self.tz, self.now, colors=self.colors)["color"]
+        first, nl, rest = text.partition("\n")
+        swatch = self.display.swatch(hex_)
+        rest = "\n".join(indent + (" " * 2 if swatch else "") + ln if ln else ln
+                         for ln in rest.split("\n")) if nl else ""
+        return indent + swatch + self.display.paint(first, hex_) + nl + rest
 
 
 class Group(click.Group):
@@ -75,10 +100,12 @@ pass_app = click.make_pass_decorator(App)
               help="Config file [default: ~/.config/timeless/config.toml].")
 @click.option("--db", type=click.Path(dir_okay=False), help="The sqlite3 database file.")
 @click.option("--tz", help="Time zone for input and display (IANA name).")
+@click.option("--color", "color_", type=click.Choice(["auto", "always", "never"]),
+              help="Color event listings [default: auto, when output is a terminal].")
 @click.option("--now", hidden=True, help="Pretend it is this date/time (for testing).")
 @click.version_option(package_name="timeless")
 @click.pass_context
-def cli(ctx, config, db, tz, now):
+def cli(ctx, config, db, tz, color_, now):
     """Manage calendar entries in a central store and sync them with
     other calendars.
 
@@ -87,6 +114,8 @@ def cli(ctx, config, db, tz, now):
     "2026-12-21 14:00", "tomorrow 9am", "fri", "next mon 10:30", "+2d".
     """
     settings = load_settings(config, db, tz)
+    if color_:
+        settings.display["color"] = color_
     zone = ZoneInfo(settings.timezone)
     when = datetime.now(zone)
     if now:
@@ -123,6 +152,9 @@ def event_options(changing: bool):
             click.option("-u", "--url", help="URL of an agenda or meeting page."),
             click.option("-i", "--indico", help="Indico event URL."),
             click.option("--indico-password", help="Password protecting the Indico event."),
+            click.option("--color", "color_", metavar="COLOR",
+                         help="Color as #rrggbb or a name"
+                              + (' ("" for the source\'s color)' if changing else "") + "."),
             click.option("-m", "--meta", multiple=True, metavar="KEY=VALUE",
                          help="Set any metadata (repeatable)."),
         ]
@@ -148,6 +180,7 @@ def make_changes(opts: dict) -> edit.Changes:
     unset = list(opts.pop("unset", ()))
     tags = list(opts.pop("tags", ()))
     untag = list(opts.pop("untag", ()))
+    opts["color"] = opts.pop("color_", None)
     return edit.Changes(**opts, tz=zone, meta=meta, unset=unset, tags=tags, untag=untag,
                         byday=byday.split(",") if byday else None)
 
@@ -322,12 +355,13 @@ def _template(default):
 def _show_days(app, occs, bounds):
     template = _template("oneline")
     for day, group in query.by_day(occs, app.tz, *bounds):
-        lines = [app.render(template, occ, skip)
+        shown = [(occ, skip, app.render(template, occ, skip))
                  for occ, skip in zip(group, attend.skipped(group))]
-        lines = [ln for ln in lines if ln.strip()]
-        if lines:
+        shown = [s for s in shown if s[2].strip()]
+        if shown:
             click.secho(f"{day:%a %Y-%m-%d}", bold=True)
-            click.echo("\n".join("  " + ln for ln in lines))
+            for occ, skip, text in shown:
+                click.echo(app.painted(text, occ, "  "), color=app.display.colored)
 
 
 @show.command("next")
@@ -339,7 +373,7 @@ def show_next(app, count):
     if not occs:
         click.echo("nothing upcoming")
     for occ in occs:
-        app.echo(_template("brief"), occ)
+        app.show(_template("brief"), occ)
 
 
 @show.command("day")
@@ -351,7 +385,7 @@ def show_day(app, date):
     occs = query.window(_events(app), *query.day_bounds(day.date(), app.tz))
     click.secho(f"{day:%a %Y-%m-%d}", bold=True)
     for occ, skip in zip(occs, attend.skipped(occs)):
-        app.echo(_template("oneline"), occ, "  ", skip)
+        app.show(_template("oneline"), occ, "  ", skip)
     if not occs:
         click.echo("  nothing scheduled")
 
@@ -377,7 +411,7 @@ def show_event(app, events):
     for i, ref in enumerate(events):
         if i:
             click.echo()
-        click.echo(app.render(_template("detail"), query.next_of(app.store.resolve(ref), app.now)))
+        app.show(_template("detail"), query.next_of(app.store.resolve(ref), app.now))
 
 
 @show.command("list")
@@ -385,8 +419,9 @@ def show_event(app, events):
 def show_list(app):
     """All events (each repeating event listed once)."""
     for event in _events(app):
-        click.echo(app.render(_template("brief"), event)
-                   + (f"  {{{context(event, app.tz)['repeats']}}}" if event.rrule else ""))
+        text = app.render(_template("brief"), event) \
+            + (f"  {{{context(event, app.tz)['repeats']}}}" if event.rrule else "")
+        click.echo(app.painted(text, event), color=app.display.colored)
 
 
 # ---- render
@@ -664,6 +699,16 @@ def templates(app, name):
         return
     for tname in app.renderer.names():
         click.echo(tname)
+
+
+@admin.command()
+@pass_app
+def colors(app):
+    """Show the color of each source of events and where it comes from:
+    the config file, the source itself (remote) or an automatic choice."""
+    for name, (hex_, how) in color.described(app.settings, app.store).items():
+        click.echo(f"{app.display.swatch(hex_)}{app.display.paint(f'{name:16} {hex_}', hex_)}"
+                   f"  {how}", color=app.display.colored)
 
 
 @admin.command()

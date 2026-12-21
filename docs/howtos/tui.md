@@ -27,6 +27,9 @@ side by side.  All-day events are on a line of their own above.
 earlier.  "↑ N earlier" and "↓ N later" count each day's meetings
 outside the window.  Selecting a meeting with `↑` `↓` scrolls to it.
 
+Each meeting is in its [color](colors.md): a swatch and colored text
+in the lists, a block shaded in its color on the timeline.
+
 Meetings you don't attend are in italics, and meetings you would skip
 for a more important one are struck through (see
 [attendance](attendance.md)).  In the week view, ⓩ marks a meeting
@@ -80,7 +83,8 @@ at a time through the day view.
 `n`, `e` and `E` open a form.  The fields take the same input as the
 command line: start times like `tue 14:00` (a date alone makes an
 all-day event), durations like `1h30m`, space separated tags, an
-attendance marker like `no` or `yes 8`, and a raw RRULE for repetition.
+attendance marker like `no` or `yes 8`, a color like `teal` or
+`#e15759` (empty for the source's color), and a raw RRULE for repetition.
 Save with `ctrl+s` (or `enter` in a field) and cancel with `escape`.
 Only the fields you change are applied.  If a field doesn't make sense,
 the form says why and stays open.

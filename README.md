@@ -75,7 +75,7 @@ https://zoom.us/j/123456789?pwd=AbC
 | `poll`     | `show` a when2meet poll, `fill` in your availability     |
 | `tui`      | browse day/week/month views, edit and sync interactively |
 | `sync`     | synchronize with configured endpoints                    |
-| `admin`    | rarely used commands: `info`, `templates`, `endpoints`, `auth`, `remote`, `reset`, `restore`, `purge`, `dump` |
+| `admin`    | rarely used commands: `info`, `templates`, `colors`, `endpoints`, `auth`, `remote`, `reset`, `restore`, `purge`, `dump` |
 
 Every command has `-h`.  Name an event by the id prefix shown in
 listings or by any unique part of its title.
@@ -90,6 +90,7 @@ to `~/.local/share/timeless/timeless.db`.  You can change it with `--db`,
 ```toml
 timezone = "America/New_York"
 week_start = "monday"
+color = "teal"                  # of events made with timeless; see Colors
 
 [templates]
 standup = "{{ start.strftime('%H:%M') }} {{ title }} {{ m.url }}"
@@ -102,6 +103,7 @@ direction = "push"
 [endpoints.gwork]
 type = "google"
 calendar_id = "primary"
+color = "#3f51b5"               # instead of the calendar's own
 tags = ["work"]
 push = "work or personal"
 redact = "personal"
@@ -115,6 +117,7 @@ redact = "personal"
 - [Seeing meetings in org-agenda](docs/howtos/org-agenda.md)
 - [Tags and routing](docs/howtos/tags-and-routing.md)
 - [Attendance and importance](docs/howtos/attendance.md)
+- [Colors](docs/howtos/colors.md)
 - [Google Calendar](docs/howtos/google-calendar-personal.md)
 - [Google Calendar with a shared or verified client](docs/howtos/google-calendar-verified.md)
 - [Indico](docs/howtos/indico.md)

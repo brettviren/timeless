@@ -10,6 +10,12 @@ Example ~/.config/timeless/config.toml:
     database = "~/.local/share/timeless/timeless.db"
     timezone = "America/New_York"
     week_start = "monday"
+    color = "teal"                # of events made with timeless
+
+    [display]
+    background = "auto"           # auto, dark, light or #rrggbb
+    color = "auto"                # auto, always or never
+    graphics = "auto"             # auto (kitty graphics in kitty) or never
 
     [templates]
     hello = "Hello {{ title }}"
@@ -45,6 +51,8 @@ class Settings:
     template_dirs: list[Path] = field(default_factory=list)
     templates: dict[str, str] = field(default_factory=dict)
     endpoints: dict[str, dict] = field(default_factory=dict)
+    color: str | None = None
+    display: dict[str, str] = field(default_factory=dict)
 
 
 def load_settings(config: str | Path | None = None, database: str | Path | None = None,
@@ -87,3 +95,6 @@ def _apply_file(settings: Settings, cfg: dict):
         settings.template_dirs.insert(0, Path(d).expanduser())
     settings.templates.update(cfg.get("templates", {}))
     settings.endpoints.update(cfg.get("endpoints", {}))
+    if "color" in cfg:
+        settings.color = str(cfg["color"])
+    settings.display.update(cfg.get("display", {}))

@@ -14,6 +14,7 @@ class FakeGoogle:
         self.version = 0
         self.changed: dict[str, int] = {}
         self.calls: list[str] = []
+        self.color = "#9fe1e7"
 
     def _touch(self, item):
         self.version += 1
@@ -64,6 +65,9 @@ class FakeGoogle:
         self.calls.append("delete")
         if event_id in self.items:
             self.remote_delete(event_id)
+
+    def calendar_color(self):
+        return self.color
 
     def calendars(self):
         return [{"id": "primary", "summary": "Me", "accessRole": "owner"}]

@@ -13,7 +13,9 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from rich import box
+from rich.color import Color
 from rich.console import Group
+from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 from textual import work
@@ -23,7 +25,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
 
-from . import attend, edit, form, query, sync, timeline
+from . import attend, color, edit, form, query, sync, term, timeline
 from .config import Settings
 from .model import Occurrence
 from .render import Renderer, context
@@ -44,6 +46,7 @@ In the event view
                d w m the day, week or month with the event
                e E x as above, escape back to the calendar at that event
 
+Colors         each source has one (admin colors), an event may have its own
 Marks          ⓩ Zoom meeting   ▪ all day   italic: you don't attend
                struck through: skipped for a more important meeting
 """
@@ -237,13 +240,15 @@ class EventScreen(Screen):
             detail = Text.assemble((f"{app.day:%A %Y-%m-%d}\n\n", "bold"),
                                    ("no events", "dim"))
         else:
-            detail = Text(app.render_occ("detail", occ))
+            title, _, rest = app.render_occ("detail", occ).partition("\n")
+            detail = Text.assemble(app.swatch(occ),
+                                   (title, Style(color=app.fg(occ), bold=True)), "\n", rest)
         self.query_one("#detail", Static).update(detail)
         lines = []
         for arrow, forward in (("↑", False), ("↓", True)):
             near = app.neighbor_of(forward)
             label = f"{arrow} {'next' if forward else 'previous':8}  "
-            lines.append(Text.assemble((label, "dim"), app.render_occ("brief", near)
+            lines.append(Text.assemble((label, "dim"), app.line("brief", near, False)
                                        if near else ("none", "dim")))
         lines.append(Text("← →  the day before / after, nearest in time", style="dim"))
         self.query_one("#around", Static).update(Group(*lines))
@@ -289,9 +294,13 @@ class TimelessTUI(App):
     ]
 
     def __init__(self, settings: Settings, day: date, view: str = "week",
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None,
+                 display: term.Display | None = None):
         super().__init__()
         self.settings = settings
+        self.terminal = display or term.Display()
+        self.source_colors: dict[str, str] = {}
+        self.readable: dict[str, str] = {}   # event color -> text color on our background
         self.tz = settings.timezone
         self.zone = ZoneInfo(self.tz)
         self.clock = clock or (lambda: datetime.now(self.zone))
@@ -314,6 +323,7 @@ class TimelessTUI(App):
         yield Footer()
 
     def on_mount(self):
+        self.theme = "textual-dark" if self.terminal.dark else "textual-light"
         self.reload()
 
     CALENDAR_ONLY = {"view", "move", "select", "today", "open", "new", "toggle_layout",
@@ -344,6 +354,7 @@ class TimelessTUI(App):
         found = query.window(self.store.events(), *query.span_bounds(self.days, self.tz))
         self.occs = query.per_day(found, self.tz, self.days)
         self.skips = {(o.event.uid, o.start): s for o, s in zip(found, attend.skipped(found))}
+        self.source_colors = color.for_store(self.settings, self.store)
         self.sel = max(0, min(self.sel, len(self.todays()) - 1))
         self.draw()
 
@@ -359,7 +370,41 @@ class TimelessTUI(App):
 
     def render_occ(self, template: str, occ: Occurrence) -> str:
         return self.renderer.render(template, context(occ, self.tz, self.clock(),
-                                                      self.skip_of(occ)))
+                                                      self.skip_of(occ), self.source_colors))
+
+    # colors
+
+    @property
+    def background(self) -> color.RGB:
+        """The background color text is drawn on (the theme's)."""
+        try:
+            return color.rgb(color.parse(self.get_css_variables()["background"]))
+        except (KeyError, ValueError):
+            return self.terminal.background
+
+    def color_of(self, occ: Occurrence) -> str:
+        return color.of(occ.event, self.source_colors)
+
+    def fg(self, occ: Occurrence) -> str:
+        """The occurrence's color, readable as text on the background."""
+        hex_ = self.color_of(occ)
+        if hex_ not in self.readable:
+            self.readable[hex_] = color.readable(hex_, self.background)
+        return self.readable[hex_]
+
+    def swatch(self, occ: Occurrence) -> Text:
+        """Two cells showing the occurrence's color: a kitty image or a dot."""
+        hex_ = self.color_of(occ)
+        if not self.terminal.kitty:
+            return Text(term.SWATCH + " ", style=Style(color=self.fg(occ)))
+        ident, send = self.terminal.image(hex_)
+        if send and self._driver is not None:
+            self._driver.write(send)
+        return Text(term.placeholder(), style=Style(color=Color.from_rgb(
+            ident >> 16 & 255, ident >> 8 & 255, ident & 255)))
+
+    def watch_theme(self):
+        self.readable = {}
 
     # drawing
 
@@ -379,11 +424,24 @@ class TimelessTUI(App):
         if isinstance(self.screen, EventScreen):
             self.screen.refresh_detail()
 
-    def _line(self, template: str, occ: Occurrence, selected: bool) -> Text:
-        text = Text(self.render_occ(template, occ), style=_style(self.skip_of(occ)))
+    def line(self, template: str, occ: Occurrence, selected: bool,
+              swatch: bool = False) -> Text:
+        """A rendering in the occurrence's color, after a swatch if asked
+        (left out of the selection's highlight, to keep its color)."""
+        text = Text(self.render_occ(template, occ),
+                    style=Style.parse(_style(self.skip_of(occ)) or "none")
+                    + Style(color=self.fg(occ)))
         if selected:
             text.stylize("reverse")
-        return text
+        if not swatch:
+            return text
+        lead = self.swatch(occ)
+        lines = text.split("\n")
+        out = Text.assemble(lead, lines[0])
+        for line in lines[1:]:
+            out.append("\n" + " " * lead.cell_len)
+            out.append_text(line)
+        return out
 
     def draw_day(self):
         if self.timeline and (grid := self.draw_timeline("tui-day")) is not None:
@@ -393,7 +451,7 @@ class TimelessTUI(App):
             return Text("nothing scheduled  (n to add an event)", style="dim")
         lines = []
         for i, occ in enumerate(todays):
-            lines.append(self._line("tui-day", occ, i == self.sel))
+            lines.append(self.line("tui-day", occ, i == self.sel, swatch=True))
             lines.append(Text(""))
         return Group(*lines)
 
@@ -412,7 +470,7 @@ class TimelessTUI(App):
                              overflow="ellipsis", ratio=1)
         cells = []
         for day, occs in zip(self.days, self.occs):
-            lines = [self._line("tui-week", o, day == self.day and i == self.sel)
+            lines = [self.line("tui-week", o, day == self.day and i == self.sel)
                      for i, o in enumerate(occs)]
             cells.append(Text("\n").join(lines) if lines else Text(""))
         table.add_row(*cells)
@@ -469,7 +527,9 @@ class TimelessTUI(App):
     def _all_day(self, day: timeline.Day, width: int) -> Text:
         if not day.all_day:
             return Text("")
-        text = Text("▪ " + day.all_day[0].event.title, style=_style(self.skip_of(day.all_day[0])))
+        first = day.all_day[0]
+        text = Text("▪ " + first.event.title, style=Style.parse(
+            _style(self.skip_of(first)) or "none") + Style(color=self.fg(first)))
         if len(day.all_day) > 1:
             text.append(f" +{len(day.all_day) - 1}", style="dim")
         return text
@@ -478,28 +538,36 @@ class TimelessTUI(App):
                         selected: Occurrence | None) -> list[Text]:
         """One Text of the given width per line of the day."""
         cells: dict[tuple[int, int], Text] = {}   # (line, lane) -> block text
+        bg = self.background
         for n, block in enumerate(sorted(day.blocks, key=lambda b: (b.top, b.lane))):
             lane_width = max(1, width // block.lanes)
             occ = block.occ
-            style = ("on grey23", "on grey30")[n % 2] + " " + _style(self.skip_of(occ))
+            # a shade of the event's color, alternating so that neighbors part
+            shade = color.tint(self.color_of(occ), bg, (0.3, 0.4)[n % 2])
             if selected is not None and query.order(occ) == query.order(selected):
-                style = "reverse"
+                shade = self.fg(occ)
+            style = Style.parse(_style(self.skip_of(occ)) or "none") \
+                + Style(color=color.text_on(shade), bgcolor=shade)
+            edge = Style(color=self.color_of(occ), bgcolor=shade)
             words = self.render_occ(template, occ).splitlines()
             if block.clipped_top:
                 words[0] = "↑ " + words[0]
             content = [piece for line in words for piece in
                        (textwrap.wrap(line.strip(), lane_width - 1) or [""])]
             for i in range(block.height):
-                text = Text(" " + (content[i] if i < len(content) else ""), style=style)
+                text = Text.assemble(("▌", edge), (content[i] if i < len(content) else "",
+                                                   style))
                 text.truncate(lane_width, overflow="ellipsis", pad=True)
+                text.stylize(style, 1)
                 cells[block.top + i, block.lane] = text
+        rule = color.to_hex(color.mix(bg, (128, 128, 128), 0.5))
         out = []
         for line in range(day.lines):
             fill = "┈" if day.label(line).endswith(":00") else " "
             lanes = day.lanes_at(line)
             text = Text()
             for lane in range(lanes):
-                blank = Text(fill * max(1, width // lanes), style="grey27")
+                blank = Text(fill * max(1, width // lanes), style=rule)
                 text.append_text(cells.get((line, lane), blank))
             out.append(text)
         return out
@@ -521,7 +589,7 @@ class TimelessTUI(App):
                     head.stylize("dim")
                 lines = [head]
                 shown = occs if len(occs) <= per_cell else occs[:per_cell - 1]
-                lines += [self._line("tui-month", o, False) for o in shown]
+                lines += [self.line("tui-month", o, False) for o in shown]
                 if len(shown) < len(occs):
                     lines.append(Text(f"+{len(occs) - len(shown)} more", style="dim"))
                 lines += [Text("")] * (per_cell + 1 - len(lines))
@@ -716,4 +784,6 @@ class TimelessTUI(App):
 
 
 def run(settings: Settings, day: date, view: str = "week"):
-    TimelessTUI(settings, day, view).run()
+    # ask the terminal about itself before the app takes it over
+    display = term.detect(settings.display)
+    TimelessTUI(settings, day, view, display=display).run()

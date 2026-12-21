@@ -166,3 +166,40 @@ def test_timeline_follows_and_falls_back(settings):
         assert "list: too short" in str(app.query_one("#heading").content)
         assert ":15" not in text_of(app) and "Group" in text_of(app)
     drive(settings, [], short, size=(140, 10))
+
+
+def test_colors(settings):
+    from timeless import color, term
+    with Store(settings.database) as store:
+        ev = store.resolve("review")
+        ev.meta["color"] = "#d50000"
+        store.save(ev)
+
+    def styles(text):
+        return {str(span.style) for span in text.spans} | {str(text.style)}
+
+    async def go(display):
+        app = TimelessTUI(settings, date(2026, 12, 22), "day", clock=lambda: NOW,
+                          display=display)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            bg = app.background
+            review = next(o for o in app.todays() if o.event.title == "Review")
+            group = next(o for o in app.todays() if o.event.title == "Group meeting")
+            assert app.fg(review) == color.readable("#d50000", bg)
+            assert app.color_of(group) == color.PALETTE[0]   # cli's automatic color
+            line = app.line("tui-day", review, False, swatch=True)
+            assert any(app.fg(review) in s for s in styles(line))
+            await pilot.press("v")
+            blocks = app.query_one("#body").content
+            tinted = color.tint("#d50000", bg, 0.3)
+            assert any(tinted in s or color.tint("#d50000", bg, 0.4) in s
+                       for s in styles(blocks))
+            return app, line
+
+    app, line = asyncio.run(go(term.Display(background=term.LIGHT)))
+    assert app.theme == "textual-light" and term.SWATCH in line.plain
+    app, line = asyncio.run(go(term.Display(kitty=True)))
+    assert app.theme == "textual-dark"
+    assert line.plain.startswith(term.placeholder())
+    assert term.image_id("#d50000") in app.terminal.sent

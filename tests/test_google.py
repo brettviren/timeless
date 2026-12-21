@@ -307,3 +307,40 @@ def test_series_occurrence_attendance(store, now, one, remotes):
     ev = store.resolve("weekly")
     assert ev.meta["attend.20270105T1400"] == "no" and ev.meta["attend"] == "yes"
     assert [e.title for e in store.events()] == ["Weekly"]
+
+
+def test_colors(store, now, one, remotes):
+    work = remotes["gwork"]
+    when = dict(start={"dateTime": "2026-12-22T10:00:00-05:00"},
+                end={"dateTime": "2026-12-22T11:00:00-05:00"})
+    work.remote_add(summary="Plain", **when)
+    tomato = work.remote_add(summary="Tomato", colorId="11", **when)
+    run(store, one, now)
+    assert store.get_state("gwork", "color") == "#9fe1e7"   # the calendar's
+    assert "color" not in store.resolve("plain").meta
+    assert store.resolve("tomato").meta["color"] == "#d50000"
+
+    # a color set in timeless is sent as the nearest Google color, and kept
+    ev = store.resolve("plain")
+    ev.meta["color"] = "#e15759"
+    store.save(ev)
+    run(store, one, now)
+    sent = work.by_uid(ev.uid)
+    assert sent["colorId"] == g.color.google_id("#e15759")
+    work.remote_edit(sent["id"], location="Rm 2")   # an unrelated remote change
+    run(store, one, now)
+    assert store.get(ev.uid).meta["color"] == "#e15759"
+
+    # changed and cleared in Google
+    work.remote_edit(sent["id"], colorId="2")
+    work.remote_edit(tomato["id"], colorId=None)
+    run(store, one, now)
+    assert store.get(ev.uid).meta["color"] == "#33b679"
+    assert "color" not in store.resolve("tomato").meta
+
+    # cleared in timeless: Google's is cleared too
+    ev = store.get(ev.uid)
+    del ev.meta["color"]
+    store.save(ev)
+    run(store, one, now)
+    assert "colorId" not in work.by_uid(ev.uid)

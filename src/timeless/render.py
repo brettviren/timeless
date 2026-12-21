@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from jinja2 import ChainableUndefined, ChoiceLoader, DictLoader, Environment, FileSystemLoader
 
-from . import attend, recur
+from . import attend, color, recur
 from .meta import nest
 from .model import Event, Occurrence
 from .timeparse import format_duration
@@ -45,14 +45,16 @@ class Renderer:
 
 
 def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
-            skip: attend.Skip | None = None) -> dict:
+            skip: attend.Skip | None = None, colors: dict[str, str] | None = None) -> dict:
     """Template variables for an event or one of its occurrences.
 
     Times are shown in zone tz.  ``meta`` is nested (meta.zoom.id) and
     ``m`` is flat (m["zoom.id"]).  ``attend`` is "yes" or "no" and
     ``importance`` 0-9 (see timeless.attend).  Given skip (from
     attend.skipped), ``skipped`` is true and ``skipped_for`` is the
-    title of the more important meeting, if any.
+    title of the more important meeting, if any.  ``color`` is the
+    event's color (#rrggbb), its own or, given the source colors (from
+    color.for_store), its source's; ``own_color`` says which.
     """
     occ = item if isinstance(item, Occurrence) else Occurrence(item, item.aware_start)
     ev = occ.event
@@ -70,6 +72,7 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
         origin=ev.origin,
         attend=att.status, importance=att.importance,
         skipped=skip is not None, skipped_for=skip.winner.event.title if skip and skip.winner else "",
+        color=color.of(ev, colors or {}), own_color=color.own(ev),
         meta=nest(ev.meta), m=dict(ev.meta), event=ev,
         now=(now or datetime.now(zone)).astimezone(zone),
     )

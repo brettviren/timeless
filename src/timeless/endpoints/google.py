@@ -36,6 +36,11 @@ event whose response alone differs is an override, not a split-off event.
 Updates read the event first and change only the fields timeless
 manages, so attendees, conference data, reminders and the like stay.
 
+Colors (timeless.color): the calendar's color, as your calendar list
+shows it, is the color of events from here unless the config gives
+one.  An event's own color is its Google event color (colorId); one
+set in timeless is sent as the nearest of Google's eleven.
+
 Each pushed event carries its timeless uid, tags and metadata as private
 extended properties so a later pull recognizes it.  Pulls are
 incremental using Google's sync tokens.  When both sides changed an
@@ -49,7 +54,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .. import attend, query, recur
+from .. import attend, color, query, recur
 from ..config import xdg_dir
 from ..meta import extract_links, html_to_text, parse_zoom
 from ..model import Event
@@ -121,6 +126,17 @@ class GoogleAPI:
         except HttpError as err:
             if self._status(err) not in (404, 410):
                 raise
+
+    def calendar_color(self) -> str | None:
+        """The calendar's color in the account's calendar list."""
+        from googleapiclient.errors import HttpError
+        try:
+            entry = self.service.calendarList().get(calendarId=self.calendar_id).execute()
+        except HttpError as err:
+            if self._status(err) == 404:
+                return None
+            raise
+        return entry.get("backgroundColor")
 
     def calendars(self) -> list[dict]:
         out, page = [], None
@@ -243,11 +259,31 @@ def from_google(item: dict, cal_tz: str) -> dict:
     for key, val in found.items():
         meta.setdefault(key, val)
     tags = set(private.get("timeless_tags", "").split())
+    _take_color(meta, item.get("colorId"))
     return dict(title=item.get("summary") or "(no title)", start=start, tz=tz,
                 duration=duration or timedelta(hours=1), all_day=all_day, rrule=rrule,
                 exdates=exdates, location=item.get("location", ""),
                 description=description, meta=meta, tags=tags,
                 uid=private.get("timeless_uid"))
+
+
+def _take_color(meta: dict, color_id: str | None):
+    """Set meta's color from a Google colorId, keeping a color sent from
+    timeless (in meta) that Google shows as the same colorId."""
+    if not color_id:
+        meta.pop(color.KEY, None)
+        return
+    mine = meta.get(color.KEY)
+    try:
+        if mine and color.google_id(color.parse(mine)) == str(color_id):
+            return
+    except ValueError:
+        pass
+    given = color.google_color(color_id)
+    if given:
+        meta[color.KEY] = given
+    else:
+        meta.pop(color.KEY, None)
 
 
 def to_google(event: Event, redact_title: str | None = None, extra: str = "") -> dict:
@@ -283,6 +319,8 @@ def to_google(event: Event, redact_title: str | None = None, extra: str = "") ->
         body["description"] = desc
         if event.tags:
             private["timeless_tags"] = " ".join(sorted(event.tags))
+        if event.meta.get(color.KEY):
+            body["colorId"] = color.google_id(color.of(event, {}))
         for key, val in event.meta.items():
             if len(META_PREFIX + key) <= 44 and len(val) <= 1024:
                 private[META_PREFIX + key] = val
@@ -294,7 +332,7 @@ def to_google(event: Event, redact_title: str | None = None, extra: str = "") ->
 
 
 SKIP = "timeless_skip"
-MANAGED = ("summary", "location", "description", "start", "end", "recurrence")
+MANAGED = ("summary", "location", "description", "start", "end", "recurrence", "colorId")
 
 
 @dataclass(frozen=True)
@@ -425,6 +463,8 @@ class GoogleEndpoint(Endpoint):
         except SyncTokenExpired:
             report.notes.append("sync token expired, doing a full sync")
             items, next_token = self.api.list_events(None)
+        if not dry_run:
+            store.set_state(self.name, color.KEY, self.api.calendar_color())
         cal_tz = store.get_state(self.name, "timezone")
         if cal_tz is None:
             cal_tz = self.api.timezone()
@@ -477,6 +517,8 @@ class GoogleEndpoint(Endpoint):
         meta, tags = fields.pop("meta"), fields.pop("tags")
         for key, val in fields.items():
             setattr(event, key, val)
+        if color.KEY not in meta:
+            event.meta.pop(color.KEY, None)
         event.meta.update(meta)
         if tags:
             event.tags = tags | (self.tags if event.origin == self.name else set())

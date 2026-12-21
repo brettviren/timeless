@@ -103,6 +103,7 @@ calendar_id = "primary"
 # tags = ["google"]  # tags given to events pulled from here
 # push = "gcal"      # tag rule: timeless events to send here
 # redact = "private" # tag rule: events sent only as "Busy"
+# color = "teal"     # instead of the calendar's color (see colors.md)
 ```
 
 Sign in once per account.  This opens a browser:
@@ -229,6 +230,9 @@ time only.  See [tags and routing](tags-and-routing.md).
   the template, or set `extra_template = ""` to leave it out.  The
   block is removed again when the event is pulled.
 - Your attendance goes both ways; see below.
+- The calendar's color is the color of its events in timeless, and an
+  event's own color goes both ways as its Google event color; see
+  [colors](colors.md).
 - When timeless changes an event, it changes only the fields it
   manages.  Guests, conference data, reminders and the like are kept.
 - timeless keeps each event's id, tags and metadata in private event

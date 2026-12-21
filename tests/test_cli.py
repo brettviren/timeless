@@ -96,3 +96,18 @@ def test_attend(tmp_path):
     assert "Review [skip for Group meeting]" in out
     out = run(tmp_path, "attend", "group", "--clear")
     assert "20261222" not in out
+
+
+def test_colors(tmp_path):
+    run(tmp_path, "add", "Review", "tue 10:00", "--color", "tomato")
+    run(tmp_path, "add", "Plain", "tue 11:00")
+    assert "color:     #d50000" in run(tmp_path, "show", "event", "review")
+    assert "color:" not in run(tmp_path, "show", "event", "plain")
+    assert "\x1b[" not in run(tmp_path, "show", "day", "tue")   # not a terminal
+    out = run(tmp_path, "--color", "always", "show", "day", "tue")
+    assert "\x1b[38;" in out and "Review" in out
+    assert "\x1b[" not in run(tmp_path, "--color", "always", "render", "oneline", "tue")
+    out = run(tmp_path, "admin", "colors")
+    assert out.split()[:3] == ["cli", "#4e79a7", "auto"]
+    run(tmp_path, "change", "review", "--color", "")
+    assert "color:" not in run(tmp_path, "show", "event", "review")
