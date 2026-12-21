@@ -7,7 +7,11 @@
 {% if recurring %}
   repeats:   {{ repeats }}
 {% endif %}
-{% for c in cancelled %}
+{% if cancelled_past %}
+  cancelled: {{ cancelled_past[-1].strftime('%a %Y-%m-%d %H:%M') }}{% if cancelled_past|length > 1 %} ({{ cancelled_past|length - 1 }} prior cancelled){% endif %}
+
+{% endif %}
+{% for c in cancelled_upcoming %}
   cancelled: {{ c.strftime('%a %Y-%m-%d %H:%M') }}
 {% endfor %}
 {% if attend != 'yes' or importance != 5 %}

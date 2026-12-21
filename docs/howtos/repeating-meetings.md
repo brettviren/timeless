@@ -72,4 +72,5 @@ Meetings before 2027-03-01 stay in the calendar.  To delete every
 occurrence, past ones included, use `timeless remove "group meeting"`.
 
 `timeless show event "group meeting"` shows the rule, its end date and
-every cancelled date.
+every upcoming cancelled date.  Of the past ones, it shows only the
+most recent and how many came before it.

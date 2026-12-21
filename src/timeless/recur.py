@@ -1,6 +1,7 @@
 """Recurrence rules: build, normalize, describe and expand RFC 5545 RRULEs."""
 
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
@@ -137,13 +138,22 @@ def describe(text: str | None) -> str:
     return out
 
 
+@lru_cache(maxsize=4096)
+def _rule(rrule: str, dtstart: datetime):
+    """A parsed rule, kept with the dates it has generated so that
+    expanding it again (as each new view does) is quick."""
+    return rrulestr(rrule, dtstart=dtstart, cache=True)
+
+
 def occurrences(event: Event, start: datetime, end: datetime) -> list[Occurrence]:
     """Occurrences of event overlapping the aware interval [start, end)."""
     first = event.aware_start
     if not event.rrule:
         occ = Occurrence(event, first)
         return [occ] if occ.start < end and occ.end > start else []
-    rule = rrulestr(event.rrule, dtstart=first)
+    if first >= end:
+        return []
+    rule = _rule(event.rrule, first)
     # Widen the lower bound so occurrences already in progress are found.
     found = rule.between(start - event.duration - timedelta(days=1), end, inc=True)
     out = []

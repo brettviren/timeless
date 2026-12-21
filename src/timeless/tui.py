@@ -38,7 +38,7 @@ Select         ↑ ↓ (k j) event in the day (week rows in the month view)
 Timeline       v list or timeline (day and week)   J K (shift ↓ ↑) scroll an hour
 Events         n new   e edit   E edit this occurrence only   x remove
 Sync           c check for remote changes   p pull   u push   s sync
-Other          r reload   ? help   q quit (escape goes back)
+Other          r reload (changes made elsewhere)   ? help   q quit (escape goes back)
 
 In the event view
                ↑ ↓ (k j) previous, next event on any day
@@ -312,6 +312,9 @@ class TimelessTUI(App):
         self.window = timeline.DEFAULT_START
         self.fits = True         # whether the last timeline asked for fit
         self.days: list[date] = []
+        self._events = None          # see events()
+        self._span = None            # bounds of _found
+        self._found: list[Occurrence] = []
         self.occs: list[list[Occurrence]] = []
         self.skips: dict = {}
 
@@ -343,18 +346,35 @@ class TimelessTUI(App):
 
     # data
 
-    def reload(self):
+    def events(self):
+        """The store's events, loaded once until something changes them."""
+        if self._events is None:
+            self._events = self.store.events()
+            self.source_colors = color.for_store(self.settings, self.store)
+        return self._events
+
+    def reload(self, fresh: bool = False):
+        """Show the view's days, reading the store again if fresh (after
+        changes).  Occurrences are found for the whole month grid around
+        the day, so that moving within it needs no new search."""
+        if fresh:
+            self._events, self._span = None, None
         week_start = self.settings.week_start
+        grid = [d for row in query.month_grid(self.day, week_start) for d in row]
         if self.view == "day":
             self.days = [self.day]
         elif self.view == "week":
             self.days = query.week_days(self.day, week_start)
         else:
-            self.days = [d for row in query.month_grid(self.day, week_start) for d in row]
-        found = query.window(self.store.events(), *query.span_bounds(self.days, self.tz))
-        self.occs = query.per_day(found, self.tz, self.days)
-        self.skips = {(o.event.uid, o.start): s for o, s in zip(found, attend.skipped(found))}
-        self.source_colors = color.for_store(self.settings, self.store)
+            self.days = grid
+        lo, hi = query.span_bounds(self.days, self.tz)
+        if self._span is None or lo < self._span[0] or hi > self._span[1]:
+            self._span = query.span_bounds(grid, self.tz)
+            found = query.window(self.events(), *self._span)
+            self._found = found
+            self.skips = {(o.event.uid, o.start): s
+                          for o, s in zip(found, attend.skipped(found))}
+        self.occs = query.per_day(self._found, self.tz, self.days)
         self.sel = max(0, min(self.sel, len(self.todays()) - 1))
         self.draw()
 
@@ -660,7 +680,8 @@ class TimelessTUI(App):
         """The occurrence after (or before) the selected one, or the
         selected day when it has none."""
         ref = self.selected() or datetime.combine(self.day, time(), self.zone)
-        return query.neighbor(self.store.events(), ref, forward)
+        return query.neighbor(self.events(), ref, forward,
+                              known=(self._found, *self._span))
 
     def action_calendar(self, view: str):
         """Leave the event view for a calendar view showing the event."""
@@ -677,10 +698,11 @@ class TimelessTUI(App):
 
     def action_nearest(self, n: int):
         day = query.step(self.day, "day", n)
-        self.show(query.nearest_on(self.store.events(), day, self.tz, self.ref_time), day)
+        self.go(day)
+        self.show(query.nearest(self.todays(), day, self.tz, self.ref_time), day)
 
     def action_reload(self):
-        self.reload()
+        self.reload(fresh=True)
 
     def action_help(self):
         self.push_screen(TextScreen("keys", HELP))
@@ -692,11 +714,11 @@ class TimelessTUI(App):
             try:
                 saved = form.save(self.store, event, before, after, self.clock(), self.tz, on)
             except (ValueError, KeyError, LookupError) as err:
-                self.reload()  # drop half-applied changes to the loaded event
+                self.reload(fresh=True)  # drop half-applied changes to the loaded event
                 return str(err.args[0]) if err.args else str(err)
             start = saved.start.replace(tzinfo=saved.zone).astimezone(self.zone)
             self.day = start.date()
-            self.reload()
+            self.reload(fresh=True)
             for i, occ in enumerate(self.todays()):
                 if occ.event.uid == saved.uid:
                     self.sel = i
@@ -746,7 +768,7 @@ class TimelessTUI(App):
                 self.notify(f"removed {event.title!r}" + (" on that day" if choice == "one" else ""))
                 if isinstance(self.screen, EventScreen):
                     self.pop_screen()
-                self.reload()
+                self.reload(fresh=True)
 
         self.push_screen(ChoiceScreen(f"Remove {event.title!r}?", choices), done)
 
@@ -776,7 +798,7 @@ class TimelessTUI(App):
         self.call_from_thread(self.sync_done, "check" if dry_run else "sync", lines)
 
     def sync_done(self, title: str, lines: list[str]):
-        self.reload()
+        self.reload(fresh=True)
         self.push_screen(TextScreen(title, "\n".join(lines) or "nothing to do"))
 
     def on_unmount(self):

@@ -203,3 +203,17 @@ def test_colors(settings):
     assert app.theme == "textual-dark"
     assert line.plain.startswith(term.placeholder())
     assert term.image_id("#d50000") in app.terminal.sent
+
+
+def test_store_read_once_per_change(settings):
+    """Moving around reuses the events read; reload (r) reads them again."""
+    async def check(app, pilot, _):
+        loaded = app.events()
+        await pilot.press("right", "right_square_bracket", "m", "right_curly_bracket", "d")
+        assert app.events() is loaded
+        with Store(settings.database) as store:
+            store.save(Event("Added", datetime(2027, 1, 29, 9), TZ))
+        assert "Added" not in text_of(app)
+        await pilot.press("r")
+        assert app.events() is not loaded and "Added" in text_of(app)
+    drive(settings, [], check)

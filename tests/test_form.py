@@ -79,3 +79,20 @@ def test_neighbor_and_nearest(now):
     assert query.nearest_on(events, date(2026, 12, 22), TZ, time(13)).event is b
     assert query.nearest_on(events, date(2026, 12, 23), TZ, time(13)) is None
     assert query.nearest_on(events, date(2026, 12, 29), TZ, time(9)).event is weekly
+
+
+def test_neighbor_in_known_window(now):
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(TZ)
+    weekly = Event("Weekly", datetime(2026, 12, 1, 14), TZ, rrule="FREQ=WEEKLY")
+    early = Event("Early", datetime(2026, 11, 1, 9), TZ)
+    events = [weekly, early, Event("Late", datetime(2027, 3, 1, 9), TZ)]
+    lo, hi = datetime(2026, 12, 14, tzinfo=zone), datetime(2026, 12, 28, tzinfo=zone)
+    known = (query.window(events, lo, hi), lo, hi)
+    occs = query.window(events, datetime(2026, 10, 1, tzinfo=zone),
+                        datetime(2027, 4, 1, tzinfo=zone))
+    # from every occurrence, either way, the same answer as a full search
+    for occ in occs:
+        for forward in (True, False):
+            assert query.neighbor(events, occ, forward, known=known) \
+                == query.neighbor(events, occ, forward)

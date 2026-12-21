@@ -55,10 +55,16 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
     title of the more important meeting, if any.  ``color`` is the
     event's color (#rrggbb), its own or, given the source colors (from
     color.for_store), its source's; ``own_color`` says which.
+    ``cancelled`` lists the starts (in the event's zone) of cancelled
+    occurrences, split into ``cancelled_past`` and ``cancelled_upcoming``
+    at now.
     """
     occ = item if isinstance(item, Occurrence) else Occurrence(item, item.aware_start)
     ev = occ.event
     zone = ZoneInfo(tz)
+    now = (now or datetime.now(zone)).astimezone(zone)
+    cancelled = sorted(ev.exdates)
+    past = [d for d in cancelled if d.replace(tzinfo=ev.zone) < now]
     att = attend.of(occ)
     return dict(
         uid=ev.uid, short=ev.short, title=ev.title,
@@ -67,12 +73,12 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
         duration=ev.duration, minutes=int(ev.duration.total_seconds() // 60),
         all_day=ev.all_day, recurring=ev.recurring, rrule=ev.rrule or "",
         repeats=recur.describe(ev.rrule),
-        cancelled=sorted(ev.exdates),
+        cancelled=cancelled, cancelled_past=past, cancelled_upcoming=cancelled[len(past):],
         location=ev.location, description=ev.description, tags=sorted(ev.tags),
         origin=ev.origin,
         attend=att.status, importance=att.importance,
         skipped=skip is not None, skipped_for=skip.winner.event.title if skip and skip.winner else "",
         color=color.of(ev, colors or {}), own_color=color.own(ev),
         meta=nest(ev.meta), m=dict(ev.meta), event=ev,
-        now=(now or datetime.now(zone)).astimezone(zone),
+        now=now,
     )

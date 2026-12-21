@@ -71,7 +71,7 @@ the meetings just before and after it.  From there:
 | `x`              | remove the meeting, or one occurrence of it      |
 | `c`              | check: what a sync would change, changing nothing |
 | `p` `u` `s`      | pull, push, sync all endpoints                   |
-| `r`              | reload                                           |
+| `r`              | reload: read changes made outside the calendar   |
 | `?`              | list the keys                                    |
 | `q`, `escape`    | quit, or go back                                 |
 

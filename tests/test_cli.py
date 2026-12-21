@@ -111,3 +111,16 @@ def test_colors(tmp_path):
     assert out.split()[:3] == ["cli", "#4e79a7", "auto"]
     run(tmp_path, "change", "review", "--color", "")
     assert "color:" not in run(tmp_path, "show", "event", "review")
+
+
+def test_past_cancellations_summarized(tmp_path):
+    run(tmp_path, "add", "Group", "2026-11-03 14:00", "-r", "weekly")
+    run(tmp_path, "cancel", "group", "2026-11-10", "2026-11-24", "2026-12-15",
+        "2026-12-29", "2027-01-05")
+    out = run(tmp_path, "show", "event", "group")
+    assert "cancelled: Tue 2026-12-15 14:00 (2 prior cancelled)" in out
+    assert "cancelled: Tue 2026-12-29 14:00" in out and "2027-01-05" in out
+    assert "2026-11-10" not in out and "2026-11-24" not in out
+    run(tmp_path, "cancel", "--undo", "group", "2026-11-10", "2026-11-24")
+    out = run(tmp_path, "show", "event", "group")
+    assert "cancelled: Tue 2026-12-15 14:00\n" in out

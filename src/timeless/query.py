@@ -41,15 +41,25 @@ def order(occ: Occurrence) -> tuple:
 
 
 def neighbor(events: list[Event], ref: Occurrence | datetime, forward: bool = True,
-             horizon: timedelta = timedelta(days=400)) -> Occurrence | None:
+             horizon: timedelta = timedelta(days=400),
+             known: tuple[list[Occurrence], datetime, datetime] | None = None
+             ) -> Occurrence | None:
     """The occurrence just after (or before) ref in time order, on any day.
 
     ref is an occurrence or an aware time: then the first occurrence
     starting at or after it, or the last starting before it.  None if
-    there is none within horizon.
+    there is none within horizon.  known is an already found window
+    (its occurrences, start and end) to look in first.
     """
     key = order(ref) if isinstance(ref, Occurrence) else (ref, "", "")
     at, span = key[0], timedelta(days=7)
+    if known is not None:
+        occs, lo, hi = known
+        if lo <= at < hi:
+            inside = [o for o in occs if lo <= o.start < hi
+                      and (order(o) > key if forward else order(o) < key)]
+            if inside:
+                return (min if forward else max)(inside, key=order)
     while True:
         if forward:
             lo, hi = at, at + span
@@ -69,13 +79,20 @@ def nearest_on(events: list[Event], day: date, tz: str, when: time) -> Occurrenc
     when, None if the day has none.  One that began the day before counts
     as starting at midnight."""
     lo, hi = day_bounds(day, tz)
+    return nearest(window(events, lo, hi), day, tz, when)
+
+
+def nearest(occs: list[Occurrence], day: date, tz: str, when: time) -> Occurrence | None:
+    """Of occurrences on day (of zone tz), the one starting closest to
+    time of day when (see nearest_on)."""
+    lo, _ = day_bounds(day, tz)
 
     def distance(occ):
         start = max(occ.start, lo).astimezone(ZoneInfo(tz))
         minutes = start.hour * 60 + start.minute
         return abs(minutes - (when.hour * 60 + when.minute)), order(occ)
 
-    return min(window(events, lo, hi), key=distance, default=None)
+    return min(occs, key=distance, default=None)
 
 
 def day_bounds(day: date, tz: str) -> tuple[datetime, datetime]:
