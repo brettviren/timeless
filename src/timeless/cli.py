@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import click
 
-from . import edit, query, rules, sync, when2meet
+from . import attend, edit, query, rules, sync, when2meet
 from .endpoints import indico
 from .config import Settings, load_settings
 from .endpoints import EndpointError, endpoint_types
@@ -40,12 +40,12 @@ class App:
     def tz(self) -> str:
         return self.settings.timezone
 
-    def render(self, template: str, item) -> str:
-        return self.renderer.render(template, context(item, self.tz, self.now))
+    def render(self, template: str, item, skip=None) -> str:
+        return self.renderer.render(template, context(item, self.tz, self.now, skip))
 
-    def echo(self, template: str, item, indent: str = ""):
+    def echo(self, template: str, item, indent: str = "", skip=None):
         """Print a rendering of item, unless it renders empty."""
-        text = self.render(template, item)
+        text = self.render(template, item, skip)
         if text.strip():
             click.echo(indent + text)
 
@@ -249,6 +249,54 @@ def remove(app, events):
         click.echo(f"removed {target.short} {target.title!r}")
 
 
+# ---- attend
+
+
+@cli.command("attend", no_args_is_help=True)
+@click.argument("event")
+@click.argument("status", required=False,
+                type=click.Choice(attend.STATUSES, case_sensitive=False))
+@click.option("-i", "--importance", type=click.IntRange(0, 9),
+              help=f"How much it matters, 0-9 [default: {attend.DEFAULT_IMPORTANCE}].")
+@click.option("--on", "on", multiple=True, metavar="WHEN",
+              help="Only the occurrence of a repeating event on this date (repeatable).")
+@click.option("--clear", is_flag=True,
+              help="Forget the marker (with --on, the occurrence's override; "
+                   "without, the series marker and all overrides).")
+@pass_app
+def attend_cmd(app, event, status, importance, on, clear):
+    """Say whether you attend EVENT and how important it is.
+
+    STATUS is "yes" (you will be there; the default for every event) or
+    "no" (it is in the calendar for information only).  When meetings you
+    attend overlap, the less important one is shown as skipped.  "poll
+    fill --skip-below N" treats you as free during meetings of importance
+    below N.  With neither STATUS nor --importance, show the markers.
+
+    \b
+    Examples:
+      timeless attend "seminar" no
+      timeless attend "group meeting" -i 8
+      timeless attend "group meeting" --on 2027-01-12 -i 2
+      timeless attend "group meeting" --on 2027-01-19 no
+    """
+    target = app.store.resolve(event)
+    rids = [edit.find_occurrence(target, when, app.now).recurrence_id for when in on] or [None]
+    if clear:
+        if status or importance is not None:
+            raise click.UsageError("--clear takes neither STATUS nor --importance")
+        for rid in rids:
+            attend.clear(target, rid, everything=rid is None)
+    elif status or importance is not None:
+        for rid in rids:
+            attend.mark(target, status and status.lower(), importance, rid)
+    if clear or status or importance is not None:
+        app.store.save(target)
+    click.echo(f"{target.short} {target.title!r}: {attend.of_event(target)}")
+    for key, marker in sorted(attend.overrides(target).items()):
+        click.echo(f"  {key.split('.', 1)[1]}: {marker}")
+
+
 # ---- show
 
 
@@ -274,7 +322,8 @@ def _template(default):
 def _show_days(app, occs, bounds):
     template = _template("oneline")
     for day, group in query.by_day(occs, app.tz, *bounds):
-        lines = [app.render(template, occ) for occ in group]
+        lines = [app.render(template, occ, skip)
+                 for occ, skip in zip(group, attend.skipped(group))]
         lines = [ln for ln in lines if ln.strip()]
         if lines:
             click.secho(f"{day:%a %Y-%m-%d}", bold=True)
@@ -301,8 +350,8 @@ def show_day(app, date):
     day, _ = parse_when(date, app.now.replace(tzinfo=None))
     occs = query.window(_events(app), *query.day_bounds(day.date(), app.tz))
     click.secho(f"{day:%a %Y-%m-%d}", bold=True)
-    for occ in occs:
-        app.echo(_template("oneline"), occ, "  ")
+    for occ, skip in zip(occs, attend.skipped(occs)):
+        app.echo(_template("oneline"), occ, "  ", skip)
     if not occs:
         click.echo("  nothing scheduled")
 
@@ -504,15 +553,23 @@ def poll_show(app, url, count):
 @click.option("--password", default="", help="Your poll password, if any.")
 @click.option("--busy", default="true", show_default=True, metavar="RULE",
               help='Tag rule of events that make you unavailable, e.g. "not is:all-day".')
+@click.option("-s", "--skip-below", type=click.IntRange(0, 9), default=0, show_default=True,
+              help="Count as free during meetings of importance below this.")
 @click.option("-n", "--dry-run", is_flag=True, help="Show availability without saving it.")
 @pass_app
-def poll_fill(app, url, name, password, busy, dry_run):
+def poll_fill(app, url, name, password, busy, skip_below, dry_run):
     """Mark yourself available in the poll at URL whenever the store
-    has no busy event."""
+    has no busy event.
+
+    Events you don't attend (see "attend") never make you busy.  The
+    preview shows "#" for busy, "." for free and "-" for free during a
+    meeting you would skip (importance below --skip-below).
+    """
     found = when2meet.fetch(url)
-    free = when2meet.free_slots(found, query.filtered(app.store, busy))
+    states = when2meet.slot_states(found, query.filtered(app.store, busy), skip_below)
+    free = [s != when2meet.BUSY for s in states]
     zone = ZoneInfo(app.tz)
-    for day, slots in when2meet.by_day(found, free, zone):
+    for day, slots in when2meet.by_day(found, states, zone):
         click.echo(f"{day:%a %Y-%m-%d}  {slots}")
     if dry_run:
         return

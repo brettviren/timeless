@@ -17,12 +17,14 @@ parentheses.  Besides the event's own tags, rules see pseudo tags:
     from:NAME       where the event came from ("cli" or an endpoint name)
     is:all-day      all-day events
     is:repeating    repeating events
+    is:info         events you don't attend (see timeless.attend)
 """
 
 import re
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
+from . import attend
 from .model import Event
 
 TAG_RE = re.compile(r"^[\w][\w:./@+*?-]*$")
@@ -62,6 +64,8 @@ def effective_tags(event: Event, parents: dict[str, set[str]]) -> set[str]:
         tags.add("is:all-day")
     if event.rrule:
         tags.add("is:repeating")
+    if not attend.of_event(event).attending:
+        tags.add("is:info")
     return tags
 
 

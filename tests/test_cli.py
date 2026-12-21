@@ -80,3 +80,19 @@ def test_reset(tmp_path):
     assert "Dentist" in run(tmp_path, "show", "list")
     result = CliRunner().invoke(cli, ["--db", db, "admin", "reset", "gcal", "-y"])
     assert result.exit_code == 1 and "holds nothing" in result.output
+
+
+def test_attend(tmp_path):
+    run(tmp_path, "add", "Group meeting", "tue 14:00", "-r", "weekly")
+    run(tmp_path, "add", "Review", "tue 14:30")
+    run(tmp_path, "add", "Seminar", "tue 16:00")
+    run(tmp_path, "attend", "seminar", "no")
+    run(tmp_path, "attend", "review", "-i", "8")
+    out = run(tmp_path, "show", "today", "tue")
+    assert "Group meeting [skip for Review]" in out and "Seminar [info]" in out
+    out = run(tmp_path, "attend", "group", "--on", "2026-12-22", "-i", "9")
+    assert "yes 5" in out and "20261222T1400: 9" in out
+    out = run(tmp_path, "show", "today", "tue")
+    assert "Review [skip for Group meeting]" in out
+    out = run(tmp_path, "attend", "group", "--clear")
+    assert "20261222" not in out

@@ -29,7 +29,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .. import recur
+from .. import attend, recur
 from ..model import Event
 from ..store import Store
 from .base import Endpoint, EndpointError, SyncReport
@@ -337,7 +337,8 @@ class OrgEndpoint(Endpoint):
 
     def _merge(self, entry: OrgEntry, event: Event | None, uid: str | None) -> Event:
         """Fold an org entry into an existing event or make a new one."""
-        if event is None:
+        is_new = event is None
+        if is_new:
             event = self.adopt(Event(title=entry.title, start=datetime.min, tz=self.tz))
             if uid:
                 event.uid = uid
@@ -347,7 +348,10 @@ class OrgEndpoint(Endpoint):
         event.title = entry.title
         event.location = entry.props.get("LOCATION", "")
         event.description = entry.body
-        event.meta = {k: v for k, v in entry.props.items() if k.upper() not in RESERVED}
+        meta = {k: v for k, v in entry.props.items() if k.upper() not in RESERVED}
+        # attendance is kept in the store unless the entry gives its own
+        keep = event.meta if is_new else {} if attend.markers(meta) else attend.markers(event.meta)
+        event.meta = keep | meta
         if entry.props.get("TIMELESS_EXPANDED") == "t":
             return event
         stamp = entry.stamps[0]

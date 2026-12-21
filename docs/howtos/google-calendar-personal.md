@@ -129,7 +129,40 @@ timeless admin remote gcal
 
 Add an endpoint for each calendar you want, using these ids as
 `calendar_id`.  Give calendars of the same Google account the same
-`account`, and calendars of different accounts different ones.
+`account`, and calendars of different accounts different ones.  Every
+configured endpoint takes part in `timeless sync`.
+
+For example, to also bring in a colleague's calendar and a holiday
+calendar that `admin remote gcal` lists with the `reader` role:
+
+```toml
+[endpoints.gcal]
+type = "google"
+calendar_id = "primary"
+account = "me"
+
+[endpoints.alice]
+type = "google"
+calendar_id = "alice@example.org"
+account = "me"          # same sign-in as gcal: no new "admin auth"
+direction = "pull"      # read-only: never write back
+tags = ["alice"]
+attend = "no"           # her meetings are information only
+
+[endpoints.holidays]
+type = "google"
+calendar_id = "en.usa#holiday@group.v.calendar.google.com"
+account = "me"
+direction = "pull"
+tags = ["holiday"]
+attend = "no"
+```
+
+Use `direction = "pull"` for any calendar you can only read (role
+`reader` or `freeBusyReader`).  Otherwise a tag, attendance marker or
+other change you make in timeless to one of its events would be
+pushed back, and Google refuses that.  `attend` gives a marker to
+events when they are first pulled; see [attendance](attendance.md).
 
 ## Sync
 

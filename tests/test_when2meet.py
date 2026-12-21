@@ -57,3 +57,18 @@ def test_fill(store, now, tmp_path):
     assert saved[2]["person"] == "98765"
     assert saved[2]["availability"] == "11001111"
     assert saved[2]["slots"].split(",")[0] == str(T0)
+
+
+def test_attendance_and_importance(store):
+    TZ = "America/New_York"
+    store.save(Event(title="Info", start=datetime(2027, 1, 4, 9), tz=TZ,
+                     duration=timedelta(minutes=30), meta={"attend": "no"}))
+    store.save(Event(title="Optional", start=datetime(2027, 1, 4, 9, 30), tz=TZ,
+                     duration=timedelta(minutes=30), meta={"attend": "2"}))
+    store.save(Event(title="Must", start=datetime(2027, 1, 4, 10, 15), tz=TZ,
+                     duration=timedelta(minutes=15), meta={"attend": "8"}))
+    poll = when2meet.parse(page(), URL)
+    events = store.events()
+    assert "".join(when2meet.slot_states(poll, events)) == "..##.#.."
+    assert "".join(when2meet.slot_states(poll, events, 3)) == "..--.#.."
+    assert when2meet.free_slots(poll, events, 3) == [True] * 5 + [False] + [True] * 2

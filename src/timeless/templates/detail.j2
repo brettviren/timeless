@@ -10,6 +10,9 @@
 {% for c in cancelled %}
   cancelled: {{ c.strftime('%a %Y-%m-%d %H:%M') }}
 {% endfor %}
+{% if attend != 'yes' or importance != 5 %}
+  attend:    {{ attend }}, importance {{ importance }}
+{% endif %}
 {% if tags %}
   tags:      {{ tags|join(', ') }}
 {% endif %}

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from jinja2 import ChainableUndefined, ChoiceLoader, DictLoader, Environment, FileSystemLoader
 
-from . import recur
+from . import attend, recur
 from .meta import nest
 from .model import Event, Occurrence
 from .timeparse import format_duration
@@ -44,15 +44,20 @@ class Renderer:
         return self.env.get_template(name + SUFFIX).render(context).rstrip("\n")
 
 
-def context(item: Event | Occurrence, tz: str, now: datetime | None = None) -> dict:
+def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
+            skip: attend.Skip | None = None) -> dict:
     """Template variables for an event or one of its occurrences.
 
     Times are shown in zone tz.  ``meta`` is nested (meta.zoom.id) and
-    ``m`` is flat (m["zoom.id"]).
+    ``m`` is flat (m["zoom.id"]).  ``attend`` is "yes" or "no" and
+    ``importance`` 0-9 (see timeless.attend).  Given skip (from
+    attend.skipped), ``skipped`` is true and ``skipped_for`` is the
+    title of the more important meeting, if any.
     """
     occ = item if isinstance(item, Occurrence) else Occurrence(item, item.aware_start)
     ev = occ.event
     zone = ZoneInfo(tz)
+    att = attend.of(occ)
     return dict(
         uid=ev.uid, short=ev.short, title=ev.title,
         start=occ.start.astimezone(zone), end=occ.end.astimezone(zone),
@@ -63,6 +68,8 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None) -> d
         cancelled=sorted(ev.exdates),
         location=ev.location, description=ev.description, tags=sorted(ev.tags),
         origin=ev.origin,
+        attend=att.status, importance=att.importance,
+        skipped=skip is not None, skipped_for=skip.winner.event.title if skip and skip.winner else "",
         meta=nest(ev.meta), m=dict(ev.meta), event=ev,
         now=(now or datetime.now(zone)).astimezone(zone),
     )

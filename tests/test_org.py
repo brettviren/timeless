@@ -116,3 +116,14 @@ def test_routing_and_redaction(store, now, tmp_path):
     ev = store.resolve("from org")
     assert ev.origin == "org" and ev.tags == {"org"}
     assert "From org" in (tmp_path / "a.org").read_text()  # origin is always pushed back
+
+
+def test_endpoint_attend_default(store, now, tmp_path):
+    (tmp_path / "a.org").write_text("* Seminar <2027-01-05 Tue 14:00>\n")
+    run(store, settings(tmp_path, direction="pull", attend="no"), now)
+    [ev] = store.events()
+    assert ev.meta == {"attend": "no"}
+    ev.meta["attend"] = "no 2"
+    store.save(ev)
+    run(store, settings(tmp_path, direction="pull", attend="no"), now)
+    assert store.events()[0].meta == {"attend": "no 2"}

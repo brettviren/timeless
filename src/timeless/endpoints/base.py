@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar
 
-from .. import rules
+from .. import attend, rules
 from ..config import Settings
 from ..model import Event
 from ..store import Store
@@ -58,6 +58,9 @@ class Endpoint:
       redact     rule selecting pushed events that are sent only as busy
                  time: no title, details or metadata
       redact_title  title of redacted events (default "Busy")
+      attend     attendance marker given to events first pulled from
+                 here, e.g. "no" for a calendar you only read for
+                 information (see timeless.attend)
 
     Routing policy: changes and deletions made at the endpoint are
     pulled for events that came from it or were pushed to it in full.
@@ -80,6 +83,8 @@ class Endpoint:
         self.push_rule = rules.parse(config.get("push", self.default_push))
         self.redact_rule = rules.parse(config.get("redact", "false"))
         self.redact_title = config.get("redact_title", "Busy")
+        self.attend = config.get("attend", "")
+        attend.parse(self.attend)
         direction = config.get("direction", self.default_direction)
         wanted = {"pull", "push"} if direction == "both" else {direction}
         if not wanted <= self.directions:
@@ -102,6 +107,8 @@ class Endpoint:
         """Mark a newly pulled event as coming from here."""
         event.origin = self.name
         event.tags |= self.tags
+        if self.attend:
+            event.meta[attend.KEY] = self.attend
         return event
 
     def authorize(self):

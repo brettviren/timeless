@@ -58,6 +58,7 @@ tag nested under it.  Rules can also use pseudo tags:
 | `from:NAME`      | events first pulled from endpoint NAME                    |
 | `is:all-day`     | all-day events                                            |
 | `is:repeating`   | repeating events                                          |
+| `is:info`        | events you don't attend (see [attendance](attendance.md)) |
 
 Try a rule against your events:
 

@@ -68,6 +68,7 @@ https://zoom.us/j/123456789?pwd=AbC
 | `remove`   | remove an entry entirely                                 |
 | `show`     | `next`, `day` (or `today`), `week`, `event`, `list`      |
 | `render`   | apply a named template to meetings                       |
+| `attend`   | mark events as attended or info only, and how important  |
 | `tag`      | `add`, `remove`, `nest`, `unnest`, `list`, `check` tags   |
 | `import`   | import an Indico event by URL                            |
 | `poll`     | `show` a when2meet poll, `fill` in your availability     |
@@ -111,6 +112,7 @@ redact = "personal"
 - [Zoom and Indico links with templates](docs/howtos/meeting-links.md)
 - [Seeing meetings in org-agenda](docs/howtos/org-agenda.md)
 - [Tags and routing](docs/howtos/tags-and-routing.md)
+- [Attendance and importance](docs/howtos/attendance.md)
 - [Google Calendar](docs/howtos/google-calendar-personal.md)
 - [Google Calendar with a shared or verified client](docs/howtos/google-calendar-verified.md)
 - [Indico](docs/howtos/indico.md)

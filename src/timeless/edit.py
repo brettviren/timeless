@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import recur
+from . import attend, recur
 from .meta import parse_indico, parse_zoom
 from .model import Event, new_uid
 from .rules import check_tag
@@ -218,7 +218,7 @@ def detach(event: Event, when: str, now: datetime) -> Event:
     single = copy.deepcopy(event)
     single.uid = new_uid()
     single.created = single.updated = ""
-    single.rrule = None
+    attend.detached(single, occ.recurrence_id)
     single.exdates = set()
     single.start = occ.recurrence_id
     single.meta["timeless.parent"] = event.uid

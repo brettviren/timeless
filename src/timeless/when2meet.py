@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
+from . import attend
 from .http import HTTP
 from .model import Event
 from .query import window
@@ -105,16 +106,29 @@ def best(poll: Poll, minimum: int = 1) -> list[Span]:
     return sorted(spans, key=lambda s: (-len(s.names), s.start))
 
 
-def free_slots(poll: Poll, events: list[Event]) -> list[bool]:
-    """For each poll slot, whether no event overlaps it."""
+BUSY, SKIPPABLE, FREE = "#", "-", "."
+
+
+def slot_states(poll: Poll, events: list[Event], threshold: int = 0) -> list[str]:
+    """For each poll slot: BUSY if an occurrence you attend with importance
+    at least threshold overlaps it, else SKIPPABLE if an occurrence you
+    attend overlaps it, else FREE.  Events you don't attend are ignored."""
     step = timedelta(seconds=poll.slot_seconds)
     lo, hi = poll.start(poll.slots[0]), poll.start(poll.slots[-1]) + step
-    busy = [(o.start, o.end) for o in window(events, lo, hi)]
+    occs = [(o, attend.of(o)) for o in window(events, lo, hi)]
     out = []
     for slot in poll.slots:
         s = poll.start(slot)
-        out.append(not any(b0 < s + step and b1 > s for b0, b1 in busy))
+        here = [a for o, a in occs if a.attending and o.start < s + step and o.end > s]
+        out.append(BUSY if any(a.blocks(threshold) for a in here)
+                   else SKIPPABLE if here else FREE)
     return out
+
+
+def free_slots(poll: Poll, events: list[Event], threshold: int = 0) -> list[bool]:
+    """For each poll slot, whether nothing you must attend overlaps it
+    (see slot_states)."""
+    return [s != BUSY for s in slot_states(poll, events, threshold)]
 
 
 def login(poll: Poll, name: str, password: str = "", http: HTTP | None = None) -> str:
@@ -138,10 +152,10 @@ def save(poll: Poll, person: str, free: list[bool], http: HTTP | None = None):
     })
 
 
-def by_day(poll: Poll, free: list[bool], zone) -> list[tuple]:
-    """Per local day, a strip like "##..###" of busy (#) and free (.) slots."""
+def by_day(poll: Poll, states: list[str], zone) -> list[tuple]:
+    """Per local day, a strip like "##.-###" of slot_states."""
     days: dict = {}
-    for slot, ok in zip(poll.slots, free):
+    for slot, state in zip(poll.slots, states):
         day = poll.start(slot).astimezone(zone).date()
-        days[day] = days.get(day, "") + ("." if ok else "#")
+        days[day] = days.get(day, "") + state
     return sorted(days.items())

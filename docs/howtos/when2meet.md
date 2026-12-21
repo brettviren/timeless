@@ -28,6 +28,17 @@ give it with `--password`.  `--busy` is a [tag rule](tags-and-routing.md)
 that chooses which events make you unavailable.  The default is all
 events.
 
+Events you marked as information only (`timeless attend EVENT no`)
+never make you unavailable.  With `--skip-below N` (or `skip_below = N`
+in an endpoint), meetings of importance below N don't either: you
+would skip them for a new meeting.  The preview shows such slots as
+`-`.  See [attendance](attendance.md).
+
+```
+timeless poll fill URL --name "Brett" --skip-below 4 -n
+Mon 2027-01-04  ..--.#..
+```
+
 A poll you return to can be configured as an endpoint, so that
 `timeless sync` keeps your answers current:
 
@@ -37,6 +48,7 @@ type = "when2meet"
 url = "https://www.when2meet.com/?12345678-AbCdE"
 name = "Brett"
 busy = "not is:all-day"
+skip_below = 4       # free during meetings of importance 0-3
 direction = "push"   # "both" also reports the best times
 ```
 
