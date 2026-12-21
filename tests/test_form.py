@@ -55,3 +55,27 @@ def test_edit_one_occurrence(store, now):
     with pytest.raises(ValueError):
         form.save(store, ev, before, dict(before, rrule="FREQ=DAILY"), now, TZ,
                   datetime(2027, 1, 5, 14))
+
+
+def test_neighbor_and_nearest(now):
+    from datetime import time
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(TZ)
+    weekly = Event("Weekly", datetime(2026, 12, 22, 14), TZ, rrule="FREQ=WEEKLY")
+    a = Event("A", datetime(2026, 12, 22, 9), TZ)
+    b = Event("B", datetime(2026, 12, 22, 14), TZ)      # same start as Weekly
+    late = Event("Late", datetime(2026, 12, 31, 16), TZ)
+    events = [weekly, a, b, late]
+    first = query.neighbor(events, now)
+    assert first.event is a
+    second = query.neighbor(events, first)
+    assert second.event is b                             # ties ordered by title
+    third = query.neighbor(events, second)
+    assert third.event is weekly and third.start.date() == date(2026, 12, 22)
+    assert query.neighbor(events, third).start.date() == date(2026, 12, 29)
+    assert query.neighbor(events, first, forward=False) is None
+    assert query.neighbor(events, datetime(2026, 12, 23, tzinfo=zone), forward=False) == third
+    assert query.nearest_on(events, date(2026, 12, 22), TZ, time(10)).event is a
+    assert query.nearest_on(events, date(2026, 12, 22), TZ, time(13)).event is b
+    assert query.nearest_on(events, date(2026, 12, 23), TZ, time(13)) is None
+    assert query.nearest_on(events, date(2026, 12, 29), TZ, time(9)).event is weekly

@@ -16,10 +16,22 @@ timeless tui -v month 2027-03-01
 
 Meetings you don't attend are in italics, and meetings you would skip
 for a more important one are struck through (see
-[attendance](attendance.md)).
+[attendance](attendance.md)).  In the week view, ⓩ marks a meeting
+with a Zoom link, and ▪ an all-day event in the week and month views.
 
 Press `enter` on a meeting for all its details.  In the month view,
 `enter` opens the day.
+
+## The event view
+
+The event view shows everything about one meeting, and at the bottom
+the meetings just before and after it.  From there:
+
+- `↑` `↓` go to the previous or next meeting, whatever day it is on
+- `←` `→` go to the day before or after, to the meeting there nearest
+  in time of day to the one you came from.  A day without meetings
+  shows "no events"; keep going and the time of day is remembered.
+- `escape` goes back to the calendar, at the meeting you got to
 
 ## Keys
 

@@ -35,10 +35,10 @@ def drive(settings, keys, check, view="week"):
     asyncio.run(go())
 
 
-def text_of(app):
+def text_of(app, sel="#body"):
     from rich.console import Console
     console = Console(width=300, record=True, file=open("/dev/null", "w"))
-    console.print(app.query_one("#body").content)
+    console.print((app.screen if sel != "#body" else app).query_one(sel).content)
     return console.export_text()
 
 
@@ -104,4 +104,26 @@ def test_sync(settings, tmp_path):
         await pilot.pause()
         assert isinstance(app.screen, TextScreen) and "agenda push" in app.screen.body
         assert "Group meeting" in (tmp_path / "a.org").read_text()
+    drive(settings, [], check)
+
+
+def test_event_view_navigation(settings):
+    async def check(app, pilot, _):
+        await pilot.press("right", "enter")             # Tue: Group meeting 14:00
+        assert app.selected().event.title == "Group meeting"
+        around = text_of(app, "#around")
+        assert "next" in around and "Review" in around
+        await pilot.press("down")                       # Review 14:30, same day
+        assert app.selected().event.title == "Review"
+        await pilot.press("down")                       # next week's Group meeting
+        assert app.day == date(2026, 12, 29) and app.selected().event.title == "Group meeting"
+        await pilot.press("right")                      # Wed 30: nothing
+        assert app.day == date(2026, 12, 30) and app.selected() is None
+        assert "no events" in str(app.screen.query_one("#detail").content)
+        await pilot.press("up")                         # back to the Group meeting before
+        assert app.day == date(2026, 12, 29)
+        await pilot.press("right", "right", "right", "right", "right", "right", "right")
+        assert app.day == date(2027, 1, 5) and app.selected().event.title == "Group meeting"
+        await pilot.press("escape")                     # the calendar followed
+        assert not isinstance(app.screen, EventScreen) and app.day == date(2027, 1, 5)
     drive(settings, [], check)

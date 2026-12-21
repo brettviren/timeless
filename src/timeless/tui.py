@@ -35,6 +35,14 @@ Select         ↑ ↓ (k j) event in the day (week rows in the month view)
 Events         n new   e edit   E edit this occurrence only   x remove
 Sync           c check for remote changes   p pull   u push   s sync
 Other          r reload   ? help   q quit (escape goes back)
+
+In the event view
+               ↑ ↓ (k j) previous, next event on any day
+               ← → (h l) the day before, after: the event nearest in time
+               e E x as above, escape back to the calendar at that event
+
+Marks          ⓩ Zoom meeting   ▪ all day   italic: you don't attend
+               struck through: skipped for a more important meeting
 """
 
 INFO_STYLE, SKIP_STYLE = "italic dim", "dim strike"
@@ -182,19 +190,32 @@ class FormScreen(ModalScreen):
 
 
 class EventScreen(Screen):
-    """Full details of one occurrence."""
+    """Full details of the selected occurrence, moving to others in time
+    order (up, down) or to the nearest in time on other days (left,
+    right).  The calendar follows, so going back shows where you got to."""
 
     BINDINGS = [
         Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("up,k", "app.neighbor(False)", "Previous", show=False),
+        Binding("down,j", "app.neighbor(True)", "Next", show=False),
+        Binding("left,h", "app.nearest(-1)", "Day before", show=False),
+        Binding("right,l", "app.nearest(1)", "Day after", show=False),
         Binding("e", "app.edit(False)", "Edit"),
         Binding("E", "app.edit(True)", "Edit occurrence"),
         Binding("x", "app.remove", "Remove"),
     ]
+    DEFAULT_CSS = """
+    EventScreen VerticalScroll { height: 1fr; }
+    EventScreen #around { height: auto; padding: 0 1;
+        border-top: solid $primary; }
+    EventScreen #detail { padding: 0 1; }
+    """
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll():
             yield Static(id="detail")
+        yield Static(id="around")
         yield Footer()
 
     def on_screen_resume(self):
@@ -204,11 +225,22 @@ class EventScreen(Screen):
         self.refresh_detail()
 
     def refresh_detail(self):
-        occ = self.app.selected()
+        app = self.app
+        occ = app.selected()
         if occ is None:
-            self.app.pop_screen()
-            return
-        self.query_one("#detail", Static).update(Text(self.app.render_occ("detail", occ)))
+            detail = Text.assemble((f"{app.day:%A %Y-%m-%d}\n\n", "bold"),
+                                   ("no events", "dim"))
+        else:
+            detail = Text(app.render_occ("detail", occ))
+        self.query_one("#detail", Static).update(detail)
+        lines = []
+        for arrow, forward in (("↑", False), ("↓", True)):
+            near = app.neighbor_of(forward)
+            label = f"{arrow} {'next' if forward else 'previous':8}  "
+            lines.append(Text.assemble((label, "dim"), app.render_occ("brief", near)
+                                       if near else ("none", "dim")))
+        lines.append(Text("← →  the day before / after, nearest in time", style="dim"))
+        self.query_one("#around", Static).update(Group(*lines))
 
 
 # ---- the calendar
@@ -257,6 +289,7 @@ class TimelessTUI(App):
         self.store = Store(settings.database)
         self.renderer = Renderer(settings.template_dirs, settings.templates)
         self.view, self.day, self.sel = view, day, 0
+        self.ref_time = time(9)  # time of day the event view keeps to across days
         self.days: list[date] = []
         self.occs: list[list[Occurrence]] = []
         self.skips: dict = {}
@@ -326,6 +359,8 @@ class TimelessTUI(App):
         self.query_one("#heading", Static).update(f"{heading}    [dim]? for keys[/]")
         draw = {"day": self.draw_day, "week": self.draw_week, "month": self.draw_month}
         self.query_one("#body", Static).update(draw[self.view]())
+        if isinstance(self.screen, EventScreen):
+            self.screen.refresh_detail()
 
     def _line(self, template: str, occ: Occurrence, selected: bool) -> Text:
         text = Text(self.render_occ(template, occ), style=_style(self.skip_of(occ)))
@@ -416,7 +451,34 @@ class TimelessTUI(App):
         if self.view == "month":
             self.go(self.day, "day")
         elif self.selected() is not None:
+            self.ref_time = self.selected().start.astimezone(self.zone).time()
             self.push_screen(EventScreen())
+
+    def show(self, occ: Occurrence | None, day: date):
+        """Select occ, which is on day (or nothing there, if None)."""
+        self.go(day)
+        if occ is not None:
+            self.ref_time = occ.start.astimezone(self.zone).time()
+            keys = [query.order(o) for o in self.todays()]
+            self.sel = keys.index(query.order(occ))
+        self.draw()
+
+    def neighbor_of(self, forward: bool) -> Occurrence | None:
+        """The occurrence after (or before) the selected one, or the
+        selected day when it has none."""
+        ref = self.selected() or datetime.combine(self.day, time(), self.zone)
+        return query.neighbor(self.store.events(), ref, forward)
+
+    def action_neighbor(self, forward: bool):
+        occ = self.neighbor_of(forward)
+        if occ is None:
+            self.notify(f"no {'later' if forward else 'earlier'} events", severity="warning")
+            return
+        self.show(occ, occ.start.astimezone(self.zone).date())
+
+    def action_nearest(self, n: int):
+        day = query.step(self.day, "day", n)
+        self.show(query.nearest_on(self.store.events(), day, self.tz, self.ref_time), day)
 
     def action_reload(self):
         self.reload()
@@ -468,6 +530,7 @@ class TimelessTUI(App):
     def action_remove(self):
         occ = self.selected()
         if occ is None:
+            self.notify("no event selected", severity="warning")
             return
         event = occ.event
         choices = [("series", "Whole series"), ("one", "This occurrence")] if event.rrule \

@@ -35,6 +35,49 @@ def upcoming(events: list[Event], now: datetime, count: int = 1,
         span *= 4
 
 
+def order(occ: Occurrence) -> tuple:
+    """Sort key putting occurrences in time order, ties by title and uid."""
+    return (occ.start, occ.event.title, occ.event.uid)
+
+
+def neighbor(events: list[Event], ref: Occurrence | datetime, forward: bool = True,
+             horizon: timedelta = timedelta(days=400)) -> Occurrence | None:
+    """The occurrence just after (or before) ref in time order, on any day.
+
+    ref is an occurrence or an aware time: then the first occurrence
+    starting at or after it, or the last starting before it.  None if
+    there is none within horizon.
+    """
+    key = order(ref) if isinstance(ref, Occurrence) else (ref, "", "")
+    at, span = key[0], timedelta(days=7)
+    while True:
+        if forward:
+            lo, hi = at, at + span
+            found = [o for o in window(events, lo, hi) if o.start >= lo and order(o) > key]
+        else:
+            lo, hi = at - span, at + timedelta(seconds=1)
+            found = [o for o in window(events, lo, hi) if o.start >= lo and order(o) < key]
+        if found:
+            return (min if forward else max)(found, key=order)
+        if span >= horizon:
+            return None
+        span *= 4
+
+
+def nearest_on(events: list[Event], day: date, tz: str, when: time) -> Occurrence | None:
+    """The occurrence on day (of zone tz) starting closest to time of day
+    when, None if the day has none.  One that began the day before counts
+    as starting at midnight."""
+    lo, hi = day_bounds(day, tz)
+
+    def distance(occ):
+        start = max(occ.start, lo).astimezone(ZoneInfo(tz))
+        minutes = start.hour * 60 + start.minute
+        return abs(minutes - (when.hour * 60 + when.minute)), order(occ)
+
+    return min(window(events, lo, hi), key=distance, default=None)
+
+
 def day_bounds(day: date, tz: str) -> tuple[datetime, datetime]:
     zone = ZoneInfo(tz)
     start = datetime.combine(day, time()).replace(tzinfo=zone)
