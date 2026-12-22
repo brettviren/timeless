@@ -38,16 +38,19 @@ Use `git` freely to commit work locally as logical units are completed. Never pu
 Modules under `src/timeless/`, lowest layer first:
 
 - `timeparse.py` human date/time/duration parsing (always relative to a passed-in `now`)
-- `model.py` `Event` (naive wall-clock `start` + IANA `tz`, RRULE, exdates, flat dotted `meta`, `tags`, `origin`) and `Occurrence`
+- `model.py` `Event` (naive wall-clock `start` + IANA `tz`, RRULE, exdates, flat dotted `meta`, `tags`, `origin`) and `Occurrence`; `Scheduling` (dates, zone, meeting length, slot, importance, bounds, "me"), `Subject` (a person's zone), `Entry` (constraints, source text, zone, written date, seq)
 - `attend.py` attendance markers in meta (`attend`, per-occurrence `attend.YYYYMMDDTHHMM`): yes/no status, importance 0-9 (circled ①), toggle/adjust one occurrence, conflict skipping
 - `color.py` event colors: per-source (config → source's own via endpoint state "color" → automatic palette), per-event meta "color"; contrast against the background, 256/16 color quantizing, Google colorIds
+- `constraint.py` canonical constraint elements, one a line: `STATE DAYS [TIMES] [ZONE]` (free/busy/maybe; all, dates, ranges, weekdays; HH:MM-HH:MM wall clock), breadth, aware intervals
+- `interpret.py` free-form text (pasted mail) → constraint elements per person: regex scanner of state words, not, days, times, zones, but/except/otherwise; sentence subjects ("Alice is", pronouns, mail "From:"/"wrote:" writers); quoted mail and signatures skipped; guesses noted
 - `rules.py` tag hierarchy closure, pseudo tags (`from:`, `is:` incl. `is:info`), boolean tag rule parser/evaluator
 - `recur.py` RRULE build/normalize/truncate/expand (dateutil; UNTIL always UTC)
 - `meta.py` Zoom/Indico URL parsing and extraction from text, HTML to text, meta nesting
-- `store.py` sqlite3 `Store` (schema 2, migrates 1): events, meta, exdates, tags, tag_parents, endpoint `links` (etag, content hash, mode e.g. "redacted"), endpoint_state; soft delete (tombstones)
+- `store.py` sqlite3 `Store` (schema 3, migrates 1): events, meta, exdates, tags, tag_parents, endpoint `links` (etag, content hash, mode e.g. "redacted"), endpoint_state; soft delete (tombstones); schedulings, sched_subjects, sched_entries
 - `edit.py` create/apply `Changes`, cancel/end/detach occurrences, shift start/end (one occurrence of a series detached; all-day by whole days)
 - `form.py` an event as text fields (values/blank, all-day blank) and saving an edited form: create, edit, edit one occurrence; Duration also takes an end
 - `query.py` occurrence windows, next/day/week, day/week/month stepping and grids, rule filtering, target selection
+- `schedule.py` finding a time to meet: read entries from text or elements, revise (zone, text, written date), bounds → slots, everyone's state per slot (entries in seq order, later wins; zone entry → subject → scheduling; "me" from the calendar each time: attended at ≥ the scheduling's importance busy, less maybe), overlay of your occurrences, options/best/best_of_day, labels
 - `timeline.py` lays a day's occurrences on text lines of 15 minutes, from the hour of the earliest shown event to midnight: blocks, lanes per overlap group, all-day kept apart
 - `term.py` terminal display: color depth, background (config, OSC 11 query, COLORFGBG), escape sequences, kitty graphics swatches (virtual placements + Unicode placeholders)
 - `textedit.py` Emacs word motion (M-f/M-b stop at word ends) for the TUI's form fields
@@ -57,7 +60,7 @@ Modules under `src/timeless/`, lowest layer first:
 - `endpoints/` `base.Endpoint` (routing: `push`/`redact` rules, `tags`, `adopt`, `outgoing`), registry with `timeless.endpoints` entry point group; `org.py`, `google.py` (thin `GoogleAPI` wrapper, faked by `tests/fakegoogle.py`; read-modify-write updates; attendance as responseStatus/transparency, conflict declines flagged `timeless_skip`, calendar color as source color and colorId as event color, per-signal echo state in endpoint_state), `indico.py`, `when2meet.py`
 - `sync.py` runs configured endpoints (all pulls, then all pushes)
 - `tui.py` Textual app (optional `tui` extra), presentation only: views drawn from `tui-day`/`tui-week`/`tui-month`/`detail` templates, edits via `form`, sync in a worker thread with its own `Store`; every binding has an id, rebindable under `[keys]` in config.toml (Textual keymap); form fields take Emacs keys; alt/shift+↑↓ reschedule; a toggles attendance, +/= - importance, N new all-day; timeline scrolls a whole day with day names/all-day row pinned above; mouse: drawn text carries Rich style meta (day ordinal, minute, index into `hits`) read under the pointer for click-to-open and drag-to-move (text selection off; the dragged occurrence drawn where it would land, the timeline's first line frozen meanwhile); tested with Textual's pilot
-- `cli.py` Click commands only; top-level verbs `add change cancel remove attend show render tag import poll tui sync`, expert commands under `admin`
+- `cli.py` Click commands only; top-level verbs `add change cancel remove attend show render tag import poll meet tui sync`, expert commands under `admin`
 
 Routing policy: an event always goes back to its origin endpoint; edits/deletions are pulled from origin or full copies, ignored for redacted copies; pull runs before push so the remote wins conflicts.
 

@@ -1,10 +1,11 @@
-"""Core data model: events (possibly recurring) and their occurrences."""
+"""Core data model: events (possibly recurring), their occurrences, and
+schedulings (finding a time to meet)."""
 
 import hashlib
 import json
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
@@ -85,3 +86,66 @@ class Occurrence:
     def recurrence_id(self) -> datetime:
         """Naive wall-clock start in the event zone (the exdate key)."""
         return self.start.astimezone(self.event.zone).replace(tzinfo=None)
+
+
+# finding a time to meet (see timeless.schedule)
+
+DEFAULT_BOUNDS = "free weekdays 09:00-17:00"
+
+
+@dataclass
+class Scheduling:
+    title: str
+    first: date
+    last: date
+    tz: str
+    length: timedelta = timedelta(hours=1)
+    slot: timedelta = timedelta(minutes=30)
+    importance: int = 5
+    bounds: str = DEFAULT_BOUNDS
+    me: str = "me"
+    uid: str = field(default_factory=new_uid)
+    created: str = ""
+    updated: str = ""
+    deleted: bool = False
+
+    @property
+    def short(self) -> str:
+        return self.uid[:8]
+
+    def check(self):
+        """Raise ValueError if the scheduling makes no sense (bounds are
+        checked where they are read, see schedule)."""
+        if self.last < self.first:
+            raise ValueError("the scheduling ends before it starts")
+        if self.slot <= timedelta(0) or self.length <= timedelta(0):
+            raise ValueError("the meeting length and slot must be more than nothing")
+        if not 0 <= self.importance <= 9:
+            raise ValueError("importance must be 0 to 9")
+
+
+@dataclass
+class Subject:
+    """A person taking part, and the zone their entries are in by default."""
+
+    name: str
+    tz: str = ""
+
+
+@dataclass
+class Entry:
+    """Something a person said: constraint elements, from source text."""
+
+    subject: str
+    elements: str
+    source: str = ""
+    tz: str = ""                   # "" for the subject's zone
+    written: date | None = None    # when, for "tomorrow" and the like in source
+    seq: int = 0                   # order of application, 0 for last
+    uid: str = field(default_factory=new_uid)
+    created: str = ""
+    updated: str = ""
+
+    @property
+    def short(self) -> str:
+        return self.uid[:8]

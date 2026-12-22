@@ -5,7 +5,7 @@ import pytest
 
 from timeless import rules
 from timeless.model import Event
-from timeless.store import Store
+from timeless.store import SCHEMA_VERSION, Store
 
 
 @pytest.mark.parametrize("rule,tags,expect", [
@@ -77,4 +77,4 @@ def test_migrate_v1(tmp_path):
         ev = s.get("u1")
         assert ev.tags == {"work"} and ev.origin == "cli"
         assert s.links("org")[0].mode == ""
-        assert s.info()["schema"] == "2"
+        assert s.info()["schema"] == str(SCHEMA_VERSION)

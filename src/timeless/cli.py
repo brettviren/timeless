@@ -9,14 +9,15 @@ from zoneinfo import ZoneInfo
 
 import click
 
-from . import attend, color, edit, query, rules, sync, term, when2meet
+from . import attend, color, edit, query, rules, schedule, sync, term, when2meet
 from .endpoints import indico
 from .config import Settings, load_settings
 from .endpoints import EndpointError, endpoint_types
 from .meta import parse_assignments
 from .render import Renderer, context
+from .model import Scheduling, Subject
 from .store import Store
-from .timeparse import parse_when
+from .timeparse import check_tz, parse_duration, parse_when
 
 CONTEXT = dict(help_option_names=["-h", "--help"], max_content_width=100)
 ERRORS = (ValueError, LookupError, EndpointError, FileNotFoundError)
@@ -81,7 +82,8 @@ class Group(click.Group):
     aliases = {"today": "day", "rm": "remove", "edit": "change"}
 
     def get_command(self, ctx, name):
-        return super().get_command(ctx, self.aliases.get(name, name))
+        return super().get_command(ctx, name) \
+            or super().get_command(ctx, self.aliases.get(name, name))
 
     def invoke(self, ctx):
         try:
@@ -610,6 +612,386 @@ def poll_fill(app, url, name, password, busy, skip_below, dry_run):
         return
     when2meet.save(found, when2meet.login(found, name, password), free)
     click.echo(f"saved: available in {sum(free)} of {len(free)} slots")
+
+
+# ---- meet
+
+
+@cli.group(cls=Group, context_settings=CONTEXT)
+def meet():
+    """Find a time to meet from what people say.
+
+    A scheduling looks for a meeting of some length between two dates,
+    within bounds such as "weekdays 9am-5pm".  Paste what people write
+    ("Alice is free 2-4pm on Friday", "busy Friday 3pm but otherwise
+    available") and see the times that suit most.  You take part as
+    "me", busy or maybe as your calendar says (see "attend"), read anew
+    each time.
+
+    \b
+    Constraints, one a line, are what text is read into and can be given
+    directly:  STATE DAYS [TIMES] [ZONE]
+      free all                          busy 2027-01-08 15:00-16:00
+      maybe mon,wed 09:00-12:00         free 2027-01-11..2027-01-13
+      free weekdays 14:00-18:00 Europe/Paris
+    """
+
+
+def _scheduling(app, ref):
+    return app.store.resolve_scheduling(ref)
+
+
+def _day_arg(app, text):
+    return parse_when(text, app.now.replace(tzinfo=None))[0].date()
+
+
+def _read_text(text):
+    """Text from arguments, or standard input given "-" or nothing on a pipe."""
+    joined = " ".join(text)
+    if joined == "-" or (not joined and not sys.stdin.isatty()):
+        return sys.stdin.read()
+    return joined
+
+
+def _sched_options(func):
+    for opt in reversed([
+        click.option("--tz", "zone", help="Time zone of the bounds and display."),
+        click.option("-l", "--length", help="Meeting length, like 1h or 45m [default: 1h]."),
+        click.option("--slot", help="Granularity, like 30m or 15m [default: 30m]."),
+        click.option("-i", "--importance", type=click.IntRange(0, 9),
+                     help="Your calendar's events this important or more make you busy "
+                          "[default: 5]."),
+        click.option("--me", help='Your name among the people [default: "me"]; "" to leave '
+                                  'yourself out.'),
+        click.option("-b", "--bounds", multiple=True,
+                     help='When the meeting may be, as constraints or text like "weekdays '
+                          '9am-5pm" (repeatable) [default: weekdays 09:00-17:00].'),
+    ]):
+        func = opt(func)
+    return func
+
+
+def _apply_sched(app, sched, zone, length, slot, importance, me, bounds):
+    if zone:
+        sched.tz = check_tz(zone)
+    if length:
+        sched.length = parse_duration(length)
+    if slot:
+        sched.slot = parse_duration(slot)
+    if importance is not None:
+        sched.importance = importance
+    if me is not None:
+        sched.me = me
+    if bounds:
+        sched.bounds = "\n".join(schedule.read_bounds(sched, b) for b in bounds)
+
+
+@meet.command("new", no_args_is_help=True)
+@click.argument("title")
+@click.argument("first")
+@click.argument("last")
+@_sched_options
+@pass_app
+def meet_new(app, title, first, last, **opts):
+    """Start a scheduling called TITLE for a meeting from day FIRST to LAST.
+
+    \b
+    Example:
+      timeless meet new "Kickoff" mon fri -l 90m -b "weekdays 10am-4pm"
+    """
+    sched = Scheduling(title, _day_arg(app, first), _day_arg(app, last), app.tz)
+    _apply_sched(app, sched, **opts)
+    app.store.save_scheduling(sched)
+    click.echo(f"{sched.short} {sched.title!r} {sched.first:%a %Y-%m-%d} - "
+               f"{sched.last:%a %Y-%m-%d}")
+
+
+@meet.command("change", no_args_is_help=True)
+@click.argument("scheduling")
+@click.option("-t", "--title", help="New title.")
+@click.option("--from", "first", help="New first day.")
+@click.option("--to", "last", help="New last day.")
+@_sched_options
+@pass_app
+def meet_change(app, scheduling, title, first, last, **opts):
+    """Change a scheduling (bounds given replace all the old ones)."""
+    sched = _scheduling(app, scheduling)
+    sched.title = title or sched.title
+    sched.first = _day_arg(app, first) if first else sched.first
+    sched.last = _day_arg(app, last) if last else sched.last
+    _apply_sched(app, sched, **opts)
+    app.store.save_scheduling(sched)
+    _describe(app, sched)
+
+
+@meet.command("remove", no_args_is_help=True)
+@click.argument("scheduling")
+@pass_app
+def meet_remove(app, scheduling):
+    """Remove a scheduling."""
+    sched = _scheduling(app, scheduling)
+    app.store.delete_scheduling(sched.uid)
+    click.echo(f"removed {sched.short} {sched.title!r}")
+
+
+@meet.command("list")
+@pass_app
+def meet_list(app):
+    """List schedulings."""
+    for sched in app.store.schedulings():
+        who = schedule.names(app.store, sched)
+        click.echo(f"{sched.short} {sched.first:%a %Y-%m-%d} - {sched.last:%a %Y-%m-%d}  "
+                   f"{sched.title}  ({', '.join(who) or 'nobody yet'})")
+
+
+def _describe(app, sched):
+    from .timeparse import format_duration
+    click.secho(f"{sched.title}  ({sched.short})", bold=True)
+    click.echo(f"  {sched.first:%a %Y-%m-%d} - {sched.last:%a %Y-%m-%d}, "
+               f"{format_duration(sched.length)} meeting, {format_duration(sched.slot)} slots, "
+               f"{sched.tz}")
+    click.echo(f"  bounds: {'; '.join(sched.bounds.splitlines())}")
+    if sched.me:
+        click.echo(f"  you ({sched.me}): busy for events of importance {sched.importance} "
+                   f"or more, maybe for less")
+
+
+def _option_line(opt, zone):
+    start, end = opt.start.astimezone(zone), opt.end.astimezone(zone)
+    parts = [f"{start:%a %Y-%m-%d %H:%M}-{end:%H:%M}"]
+    for what, names in (("free", opt.free), ("maybe", opt.maybe), ("busy", opt.busy),
+                        ("unknown", opt.unknown)):
+        if names:
+            parts.append(f"{what}: {', '.join(names)}")
+    return "  ".join(parts)
+
+
+@meet.command("show", no_args_is_help=True)
+@click.argument("scheduling")
+@click.option("-n", "--count", default=5, show_default=True, help="How many best times.")
+@pass_app
+def meet_show(app, scheduling, count):
+    """Show a scheduling: who said what, and the best times."""
+    sched = _scheduling(app, scheduling)
+    _describe(app, sched)
+    result = schedule.load(app.store, sched)
+    entries = app.store.entries(sched.uid)
+    click.secho("people:", bold=True)
+    for person in result.people:
+        said = [e for e in entries if e.subject == person]
+        zone = result.zones.get(person) or ""
+        many = f"{len(said)} entr{'y' if len(said) == 1 else 'ies'}"
+        what = "your calendar" + (f" and {many}" if said else "") \
+            if person == sched.me else many
+        click.echo(f"  {person}{f' ({zone})' if zone else ''}: {what}")
+    click.secho("best times:", bold=True)
+    for opt in schedule.best(result, count):
+        click.echo("  " + _option_line(opt, ZoneInfo(app.tz)))
+
+
+def _echo_entry(entry, source=True):
+    zone = f" {entry.tz}" if entry.tz else ""
+    written = f" written {entry.written:%Y-%m-%d}" if entry.written else ""
+    number = f"#{entry.seq} " if entry.seq else ""
+    click.secho(f"{number}{entry.short} {entry.subject}{zone}{written}", bold=True)
+    for line in entry.elements.splitlines():
+        click.echo(f"    {line}")
+    if source and entry.source.strip():
+        first = " ".join(entry.source.split())
+        click.echo(click.style(f"    from: {first[:90]}{'…' if len(first) > 90 else ''}",
+                               dim=True))
+
+
+@meet.command("add", no_args_is_help=True)
+@click.argument("scheduling")
+@click.argument("text", nargs=-1)
+@click.option("-w", "--who", help="Who it is from or about (unless the text names them).")
+@click.option("-e", "--element", "elements", multiple=True,
+              help="A constraint instead of text, like \"busy fri 15:00-16:00\" (repeatable).")
+@click.option("--tz", "zone", help="The time zone the times are in [default: the person's].")
+@click.option("--written", help="When the text was written (for \"tomorrow\") [default: today].")
+@click.option("-n", "--dry-run", is_flag=True, help="Show the reading without saving it.")
+@pass_app
+def meet_add(app, scheduling, text, who, elements, zone, written, dry_run):
+    """Add what someone said to SCHEDULING: TEXT (- or nothing to read it
+    from a pipe), such as pasted email, or constraints (-e).
+
+    \b
+    Examples:
+      timeless meet add kickoff "Alice is free 2-4pm on Friday"
+      timeless meet add kickoff -w Bob "busy Friday 3pm but otherwise available"
+      xclip -o | timeless meet add kickoff -w Carol --written 2027-01-04
+      timeless meet add kickoff -w Dan -e "free weekdays 14:00-16:00" --tz Europe/Paris
+    """
+    sched = _scheduling(app, scheduling)
+    source = "" if elements and not text else _read_text(text)
+    found, notes = schedule.read(
+        sched, who, source, "\n".join(elements), zone or "",
+        _day_arg(app, written) if written else app.now.date(),
+        schedule.names(app.store, sched), app.tz)
+    for entry in found:
+        if not dry_run:
+            app.store.save_entry(sched.uid, entry)
+        _echo_entry(entry, source=False)
+    for note in notes:
+        click.echo(click.style(f"  note: {note}", fg="yellow"))
+    if dry_run:
+        click.echo("(dry run: nothing saved)")
+
+
+@meet.command("entries", no_args_is_help=True)
+@click.argument("scheduling")
+@click.option("-w", "--who", help="Only those about this person.")
+@pass_app
+def meet_entries(app, scheduling, who):
+    """List what people said, in the order it applies (later wins)."""
+    sched = _scheduling(app, scheduling)
+    for entry in app.store.entries(sched.uid):
+        if who is None or entry.subject.lower() == who.lower():
+            _echo_entry(entry)
+
+
+@meet.command("edit", no_args_is_help=True)
+@click.argument("scheduling")
+@click.argument("entry")
+@click.option("-w", "--who", help="Who it is about.")
+@click.option("--tz", "zone", help='The time zone of its times ("" for the person\'s).')
+@click.option("-e", "--element", "elements", multiple=True,
+              help="Replace its constraints (repeatable).")
+@click.option("--text", help="Replace its text and read it again.")
+@click.option("--written", help="When it was written.")
+@click.option("--reread", is_flag=True, help="Read its text again (after --written, say).")
+@pass_app
+def meet_edit(app, scheduling, entry, who, zone, elements, text, written, reread):
+    """Change ENTRY (its #number or id) of SCHEDULING.
+
+    Changing the time zone keeps the wall-clock times and moves what they
+    mean: for a message read as Eastern that meant Central, --tz
+    America/Chicago.
+    """
+    sched = _scheduling(app, scheduling)
+    target = app.store.resolve_entry(sched.uid, entry)
+    notes = schedule.revise(sched, target, who, zone, "\n".join(elements) if elements else None,
+                            text, _day_arg(app, written) if written else None, reread,
+                            schedule.names(app.store, sched), app.tz)
+    app.store.save_entry(sched.uid, target)
+    _echo_entry(target)
+    for note in notes:
+        click.echo(click.style(f"  note: {note}", fg="yellow"))
+
+
+@meet.command("drop", no_args_is_help=True)
+@click.argument("scheduling")
+@click.argument("entries", nargs=-1, required=True)
+@pass_app
+def meet_drop(app, scheduling, entries):
+    """Drop ENTRIES (#numbers or ids) of SCHEDULING."""
+    sched = _scheduling(app, scheduling)
+    for ref in entries:
+        target = app.store.resolve_entry(sched.uid, ref.lstrip("#"))
+        app.store.delete_entry(target.uid)
+        click.echo(f"dropped #{target.seq} {target.subject}")
+
+
+@meet.command("who", no_args_is_help=True)
+@click.argument("scheduling")
+@click.argument("name")
+@click.option("--tz", "zone", help='The time zone of what they say ("" for the scheduling\'s).')
+@click.option("--rename", help="Call them this instead.")
+@pass_app
+def meet_who(app, scheduling, name, zone, rename):
+    """Set a person's time zone (for their entries without their own) or
+    name."""
+    sched = _scheduling(app, scheduling)
+    known = {s.name: s for s in app.store.subjects(sched.uid)}
+    person = known.get(name, Subject(name))
+    if zone is not None:
+        person.tz = check_tz(zone) if zone else ""
+        app.store.save_subject(sched.uid, person)
+    if rename:
+        if name not in known:
+            app.store.save_subject(sched.uid, person)
+        app.store.rename_subject(sched.uid, name, rename)
+        person.name = rename
+    click.echo(f"{person.name}: {person.tz or f'{sched.tz} (the scheduling’s)'}")
+
+
+@meet.command("view", no_args_is_help=True)
+@click.argument("scheduling")
+@click.argument("date", required=False)
+@click.option("-v", "--view", type=click.Choice(query.UNITS), default="week", show_default=True)
+@click.option("-o", "--overlay", is_flag=True, help="Show your calendar's events too.")
+@pass_app
+def meet_view(app, scheduling, date, view, overlay):
+    """A calendar of the times SCHEDULING can meet (from DATE, default its
+    first day): how many of everyone can make each slot ("3+1/4": three,
+    and one maybe, of four) or, in a day, each person: ✓ free, ~ maybe,
+    ✗ busy, ? unknown."""
+    import shutil
+    sched = _scheduling(app, scheduling)
+    result = schedule.load(app.store, sched)
+    day = _day_arg(app, date) if date else sched.first
+    width = shutil.get_terminal_size((100, 24)).columns
+    colored = app.display.colored
+    styles = {"all": dict(fg="green", bold=True), "open": dict(fg="yellow"),
+              "busy": dict(dim=True)}
+
+    def paint(text, how):
+        return click.style(text, **styles[how]) if colored else text
+
+    def mine(i):
+        return ", ".join(o.event.title for o in result.overlay[i])
+
+    if view == "month":
+        rows = query.month_grid(day, app.settings.week_start)
+        col = max(10, (width - 1) // 7)
+        click.secho(f"{sched.title}  {day:%B %Y}", bold=True)
+        click.echo("".join(f"{d:%a}".ljust(col) for d in rows[0]))
+        for row in rows:
+            cells = []
+            for d in row:
+                opt = schedule.best_of_day(result, d) if d.month == day.month else None
+                if opt is None:
+                    cells.append(f"{d:%d}".ljust(col) if d.month == day.month else " " * col)
+                    continue
+                n = len(result.people)
+                text = f"{d:%d} {len(opt.free)}/{n} {opt.start:%H:%M}"[:col - 1].ljust(col)
+                how = "busy" if opt.busy else "all" if len(opt.free) == n else "open"
+                cells.append(paint(text, how))
+            click.echo("".join(cells))
+        return
+    days = result.days([day] if view == "day" else query.week_days(day, app.settings.week_start))
+    if not days:
+        raise click.ClickException("no times within the scheduling's bounds then")
+    if view == "day":
+        d = days[0]
+        names = result.people
+        click.secho(f"{sched.title}  {d:%A %Y-%m-%d}", bold=True)
+        click.echo("       " + " ".join(n[:6].ljust(6) for n in names) + ("  yours" if overlay else ""))
+        for t in result.times(days):
+            i = result.at.get((d, t))
+            if i is None:
+                continue
+            tally = result.tally(i)
+            marks = " ".join(schedule.SYMBOLS[result.states[n][i]].ljust(6) for n in names)
+            line = f"{t:%H:%M}  {marks}"
+            click.echo(paint(line, schedule.grade(tally)) + (f"  {mine(i)}" if overlay else ""))
+        return
+    col = max(8, (width - 7) // len(days))
+    click.secho(f"{sched.title}  {days[0]:%a %Y-%m-%d} - {days[-1]:%a %Y-%m-%d}  "
+                f"({', '.join(result.people)})", bold=True)
+    click.echo("       " + "".join(f"{d:%a %d}".ljust(col) for d in days))
+    for t in result.times(days):
+        cells = []
+        for d in days:
+            i = result.at.get((d, t))
+            if i is None:
+                cells.append(" " * col)
+                continue
+            tally = result.tally(i)
+            text = schedule.label(tally) + (f" {mine(i)}" if overlay else "")
+            cells.append(paint(text[:col - 1].ljust(col), schedule.grade(tally)))
+        click.echo(f"{t:%H:%M}  " + "".join(cells))
 
 
 # ---- tui

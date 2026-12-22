@@ -14,13 +14,14 @@ rows.
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from .model import Event
+from . import constraint
+from .model import Entry, Event, Scheduling, Subject
 from .rules import check_tag, would_cycle
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS info (
@@ -80,6 +81,39 @@ CREATE TABLE IF NOT EXISTS endpoint_state (
     key TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (endpoint, key)
+);
+CREATE TABLE IF NOT EXISTS schedulings (
+    uid TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    first TEXT NOT NULL,             -- ISO dates, inclusive
+    last TEXT NOT NULL,
+    tz TEXT NOT NULL,
+    length INTEGER NOT NULL,         -- seconds
+    slot INTEGER NOT NULL,           -- seconds
+    importance INTEGER NOT NULL,
+    bounds TEXT NOT NULL,            -- constraint elements
+    me TEXT NOT NULL,                -- your name as a subject, '' for none
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sched_subjects (
+    sched TEXT NOT NULL REFERENCES schedulings(uid) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    tz TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (sched, name)
+);
+CREATE TABLE IF NOT EXISTS sched_entries (
+    uid TEXT PRIMARY KEY,
+    sched TEXT NOT NULL REFERENCES schedulings(uid) ON DELETE CASCADE,
+    subject TEXT NOT NULL,
+    seq INTEGER NOT NULL,            -- order of application
+    elements TEXT NOT NULL,          -- constraint elements
+    source TEXT NOT NULL DEFAULT '', -- the text they were read from
+    tz TEXT NOT NULL DEFAULT '',
+    written TEXT,                    -- ISO date
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL
 );
 """
 
@@ -345,3 +379,114 @@ class Store:
             else:
                 self.db.execute("INSERT OR REPLACE INTO endpoint_state VALUES (?,?,?)",
                                 (endpoint, key, value))
+
+    # schedulings
+
+    def save_scheduling(self, sched: Scheduling) -> Scheduling:
+        sched.check()
+        constraint.parse_all(sched.bounds)
+        now = utcnow()
+        sched.created = sched.created or now
+        sched.updated = now
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO schedulings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (sched.uid, sched.title, sched.first.isoformat(), sched.last.isoformat(),
+                 sched.tz, int(sched.length.total_seconds()), int(sched.slot.total_seconds()),
+                 sched.importance, sched.bounds, sched.me, sched.created, sched.updated,
+                 int(sched.deleted)))
+        return sched
+
+    def schedulings(self, deleted: bool = False) -> list[Scheduling]:
+        rows = self.db.execute("SELECT * FROM schedulings WHERE deleted=? ORDER BY first, title",
+                               (int(deleted),))
+        return [Scheduling(
+            title=r["title"], first=date.fromisoformat(r["first"]),
+            last=date.fromisoformat(r["last"]), tz=r["tz"],
+            length=timedelta(seconds=r["length"]), slot=timedelta(seconds=r["slot"]),
+            importance=r["importance"], bounds=r["bounds"], me=r["me"], uid=r["uid"],
+            created=r["created"], updated=r["updated"], deleted=bool(r["deleted"]))
+            for r in rows]
+
+    def resolve_scheduling(self, ref: str) -> Scheduling:
+        """Find one scheduling by uid prefix or (part of) its title."""
+        return _resolve(self.schedulings(), ref, "scheduling")
+
+    def delete_scheduling(self, uid: str):
+        with self.db:
+            self.db.execute("UPDATE schedulings SET deleted=1, updated=? WHERE uid=?",
+                            (utcnow(), uid))
+
+    def subjects(self, sched: str) -> list[Subject]:
+        rows = self.db.execute("SELECT * FROM sched_subjects WHERE sched=? ORDER BY name",
+                               (sched,))
+        return [Subject(r["name"], r["tz"]) for r in rows]
+
+    def save_subject(self, sched: str, subject: Subject):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO sched_subjects VALUES (?,?,?)",
+                            (sched, subject.name, subject.tz))
+
+    def rename_subject(self, sched: str, old: str, new: str):
+        """Call a subject by another name, in its entries too."""
+        with self.db:
+            self.db.execute("UPDATE sched_subjects SET name=? WHERE sched=? AND name=?",
+                            (new, sched, old))
+            self.db.execute("UPDATE sched_entries SET subject=?, updated=? "
+                            "WHERE sched=? AND subject=?", (new, utcnow(), sched, old))
+
+    def entries(self, sched: str) -> list[Entry]:
+        rows = self.db.execute("SELECT * FROM sched_entries WHERE sched=? ORDER BY seq", (sched,))
+        return [Entry(subject=r["subject"], elements=r["elements"], source=r["source"],
+                      tz=r["tz"], written=date.fromisoformat(r["written"]) if r["written"]
+                      else None, seq=r["seq"], uid=r["uid"], created=r["created"],
+                      updated=r["updated"])
+                for r in rows]
+
+    def save_entry(self, sched: str, entry: Entry) -> Entry:
+        """Insert or replace an entry; a new one (seq 0) goes last."""
+        now = utcnow()
+        entry.created = entry.created or now
+        entry.updated = now
+        with self.db:
+            if not entry.seq:
+                entry.seq = self.db.execute("SELECT coalesce(max(seq), 0) + 1 FROM "
+                                            "sched_entries WHERE sched=?", (sched,)).fetchone()[0]
+            self.db.execute(
+                "INSERT OR REPLACE INTO sched_entries VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (entry.uid, sched, entry.subject, entry.seq, entry.elements, entry.source,
+                 entry.tz, entry.written.isoformat() if entry.written else None,
+                 entry.created, entry.updated))
+        return entry
+
+    def resolve_entry(self, sched: str, ref: str) -> Entry:
+        """Find one entry of a scheduling by uid prefix or its number (seq)."""
+        found = self.entries(sched)
+        if ref.isdigit():
+            for entry in found:
+                if entry.seq == int(ref):
+                    return entry
+        hits = [e for e in found if len(ref) >= 4 and e.uid.startswith(ref.lower())]
+        if len(hits) == 1:
+            return hits[0]
+        raise LookupError(f"no entry {ref!r}" if not hits else f"entry {ref!r} is ambiguous")
+
+    def delete_entry(self, uid: str):
+        with self.db:
+            self.db.execute("DELETE FROM sched_entries WHERE uid=?", (uid,))
+
+
+def _resolve(items: list, ref: str, what: str):
+    """One of items (with uid and title) by uid, uid prefix or title."""
+    ref_l = ref.lower()
+    for test in (lambda i: i.uid == ref_l,
+                 lambda i: len(ref_l) >= 4 and i.uid.startswith(ref_l),
+                 lambda i: i.title.lower() == ref_l,
+                 lambda i: ref_l in i.title.lower()):
+        found = [i for i in items if test(i)]
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            names = ", ".join(f"{i.short} {i.title!r}" for i in found[:5])
+            raise LookupError(f"{ref!r} is ambiguous: {names}")
+    raise LookupError(f"no {what} matches {ref!r}")

@@ -124,3 +124,47 @@ def test_past_cancellations_summarized(tmp_path):
     run(tmp_path, "cancel", "--undo", "group", "2026-11-10", "2026-11-24")
     out = run(tmp_path, "show", "event", "group")
     assert "cancelled: Tue 2026-12-15 14:00\n" in out
+
+
+def test_meet(tmp_path):
+    def meet(*args, input=None):
+        db = str(tmp_path / "cli.db")
+        result = CliRunner().invoke(cli, ["--db", db, "--tz", "America/New_York", "--now",
+                                          "2027-01-04 09:00", "--color", "never", "meet", *args],
+                                    input=input)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    assert "Kickoff" in meet("new", "Kickoff", "mon", "fri", "-b", "weekdays 9am-5pm")
+    out = meet("add", "kick", "Alice is free from 2-4pm on Friday. "
+                              "Bob is busy Friday, 3pm but otherwise available")
+    assert "Alice" in out and "free 2027-01-08 14:00-16:00" in out
+    assert "busy 2027-01-08 15:00-16:00" in out
+    out = meet("add", "kick", "-w", "Carol", input="I'm free Friday 9-5 CET\n")
+    assert "Carol Europe/Berlin" in out and "read as 09:00-17:00" in out
+    meet("add", "kick", "-w", "Dan", "-e", "free all", "-e", "busy thu")
+    out = meet("add", "kick", "-n", "-w", "Eve", "Tuesday is bad")
+    assert "busy 2027-01-05" in out and "dry run" in out
+    out = meet("show", "kick")
+    assert "Fri 2027-01-08 09:00-11:00  free: me, Bob, Carol, Dan  unknown: Alice" in out
+    assert "Eve" not in out   # a dry run saves nothing
+
+    # Carol meant Chicago time, not CET: same wall clock, other meaning
+    out = meet("edit", "kick", "3", "--tz", "America/Chicago")
+    assert "Carol America/Chicago" in out
+    assert "Fri 2027-01-08 14:00-15:00  free: me, Alice, Bob, Carol, Dan" \
+        in meet("show", "kick", "-n", "1")
+    meet("who", "kick", "Alice", "--tz", "Europe/London")
+    meet("edit", "kick", "1", "--text", "Alice is free Thursday morning")
+    assert "free 2027-01-07 09:00-12:00" in meet("entries", "kick", "-w", "alice")
+    meet("drop", "kick", "#4")
+    assert "Dan" not in meet("entries", "kick")
+
+    out = meet("view", "kick", "fri", "-v", "day")
+    assert "me     Alice  Bob    Carol" in out
+    assert "15:00  ✓      ?      ✗      ✓" in out
+    out = meet("view", "kick")
+    assert "Mon 04" in out and "Sat" not in out and "3/4" in out
+    assert "08 3/4 10:00" in meet("view", "kick", "-v", "month")
+    meet("remove", "kick")
+    assert "Kickoff" not in meet("list")
