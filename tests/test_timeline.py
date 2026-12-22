@@ -46,6 +46,14 @@ def test_first_line():
     assert day.blocks[0].top == 20
 
 
+def test_line_at():
+    day = timeline.layout([], DAY, TZ, first=36)              # from 09:00
+    assert day.line_at(datetime(2026, 12, 22, 9, 0)) == 0
+    assert day.line_at(datetime(2026, 12, 22, 14, 44)) == 22   # 14:30
+    assert day.line_at(datetime(2026, 12, 22, 8, 59)) is None  # before the first line
+    assert day.line_at(datetime(2026, 12, 23, 14, 44)) is None  # another day
+
+
 def test_line_of():
     assert timeline.line_of(occ("x", 17, 30), DAY, TZ) == 70
     assert timeline.line_of(occ("x", 23, 0, 120, day=21), DAY, TZ) == 0

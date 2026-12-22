@@ -121,6 +121,11 @@ class Result:
     def local(self, i: int) -> datetime:
         return self.slots[i].astimezone(ZoneInfo(self.sched.tz))
 
+    def current(self, when: datetime) -> int | None:
+        """The slot the aware time when falls in, if any."""
+        return next((i for i, s in enumerate(self.slots) if s <= when < s + self.sched.slot),
+                    None)
+
     def attributed(self, i: int) -> list[tuple[str, str | None, str]]:
         """Each person's state at slot i and why: "#2" (the entry that
         said so) or, for you, the events that make you busy or maybe."""

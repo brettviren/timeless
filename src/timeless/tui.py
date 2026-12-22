@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from rich import box
 from rich.color import Color
 from rich.console import Group
+from rich.padding import Padding
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -25,6 +26,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Region
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
+from textual.widgets._header import HeaderClockSpace, HeaderIcon, HeaderTitle
 
 from . import attend, color, edit, form, meetform, query, schedule, sync, term, textedit, timeline
 from .config import Settings
@@ -87,6 +89,36 @@ def _style(skip) -> str:
     if skip is None:
         return ""
     return INFO_STYLE if skip.winner is None else SKIP_STYLE
+
+
+# ---- the header
+
+
+CLOCK_FORMAT = "%a %Y-%m-%d %H:%M"
+
+
+class Clock(HeaderClockSpace):
+    """The app's date and time, to the minute, at the header's right."""
+
+    DEFAULT_CSS = """
+    Clock { width: 22; background: $foreground-darken-1 5%; color: $foreground;
+            text-opacity: 85%; content-align: center middle; }
+    """
+
+    def on_mount(self):
+        self.set_interval(5, self.refresh, name="update clock")
+
+    def render(self):
+        return Text(self.app.clock().strftime(CLOCK_FORMAT))
+
+
+class ClockHeader(Header):
+    """Textual's header with the app's clock (which tests can set)."""
+
+    def compose(self) -> ComposeResult:
+        yield HeaderIcon().data_bind(Header.icon)
+        yield HeaderTitle()
+        yield Clock()
 
 
 # ---- small modal screens
@@ -341,7 +373,7 @@ class EventScreen(Screen):
     """
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield ClockHeader()
         with VerticalScroll():
             yield Static(id="detail")
         yield Static(id="around")
@@ -472,7 +504,7 @@ class Picker(Screen):
         self.sel = 0
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield ClockHeader()
         yield Static(id="heading")
         with VerticalScroll(can_focus=False):
             yield Static(id="items")
@@ -680,7 +712,7 @@ class MeetScreen(Screen):
         self.result = None
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield ClockHeader()
         yield Static(id="heading")
         with VerticalScroll(can_focus=False):
             yield Static(id="grid")
@@ -755,8 +787,19 @@ class MeetScreen(Screen):
             return Text("no times within the scheduling's bounds here  ([ ] other weeks)",
                         style="dim")
         selected = self.selected_slot()
+        now = self.app.clock()
+        current = result.current(now)
+        today = now.astimezone(ZoneInfo(self.sched.tz)).date()
         width = max(20, self.size.width - 4)
         gutter = 7
+
+        def label(t: time) -> Text:
+            """The time of day on the left, marked if it is now."""
+            out = Text(f"{t:%H:%M}")
+            if current is not None and result.local(current).time() == t \
+                    and today in days:
+                out.stylize(self.app.now_style)
+            return out + "  "
         if self.view == "day":
             names = result.people
             col = max(4, min(10, (width - gutter - (24 if self.overlay else 0))
@@ -768,7 +811,7 @@ class MeetScreen(Screen):
             lines = [head]
             for t in result.times(days):
                 i = result.at.get((self.day, t))
-                line = Text(f"{t:%H:%M}  ")
+                line = label(t)
                 if i is None:
                     lines.append(line)
                     continue
@@ -783,25 +826,27 @@ class MeetScreen(Screen):
             return Text("\n").join(lines)
         col = max(6, (width - gutter) // len(days))
         head = Text(" " * gutter)
+        shade = {d: self.app.today_style(d, self.sched.tz) for d in days}
         for d in days:
             style = "bold reverse" if d == self.day else "bold"
-            head.append(f"{d:%a %d}".ljust(col), style=style)
+            head.append(f"{d:%a %d}".ljust(col), style=shade[d] + Style.parse(style))
         lines = [head]
         for t in result.times(days):
-            line = Text(f"{t:%H:%M}  ")
+            line = label(t)
             for d in days:
                 i = result.at.get((d, t))
                 if i is None:
-                    line.append(" " * col)
+                    line.append(" " * col, style=shade[d])
                     continue
                 tally = result.tally(i)
                 text = f"{schedule.label(tally)} {schedule.missing(result.attributed(i))}".rstrip() \
                     + (f" | {self._mine(i)}" if self.overlay and self._mine(i) else "")
-                cell = Text(text[:col - 1].ljust(col - 1), style=self._cell_style(tally))
+                cell = Text(text[:col - 1].ljust(col - 1),
+                            style=shade[d] + self._cell_style(tally))
                 if i == selected:
                     cell.stylize("reverse")
                 line.append_text(cell)
-                line.append(" ")
+                line.append(" ", style=shade[d])
             lines.append(line)
         return Text("\n").join(lines)
 
@@ -812,6 +857,7 @@ class MeetScreen(Screen):
             table.add_column(f"{day:%a}", no_wrap=True, overflow="ellipsis", ratio=1)
         n = len(self.result.people)
         have = set(self.result.days())
+        tinted = self.app.tinted
         for row in rows:
             cells = []
             for day in row:
@@ -820,12 +866,12 @@ class MeetScreen(Screen):
                     head.stylize("dim")
                 opt = schedule.best_of_day(self.result, day) if day in have else None
                 if opt is None:
-                    cells.append(Text.assemble(head, "\n"))
+                    cells.append(tinted(Text.assemble(head, "\n"), day, self.sched.tz))
                     continue
                 tally = {schedule.FREE: opt.free, schedule.MAYBE: opt.maybe,
                          schedule.BUSY: opt.busy, None: opt.unknown}
                 best = Text(f"{len(opt.free)}/{n} {opt.start:%H:%M}", style=self._cell_style(tally))
-                cells.append(Text.assemble(head, "\n", best))
+                cells.append(tinted(Text.assemble(head, "\n", best), day, self.sched.tz))
             table.add_row(*cells)
         return table
 
@@ -1026,7 +1072,7 @@ class TimelessTUI(App):
         self.set_keymap(settings.keys)
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield ClockHeader()
         yield Static(id="heading")
         yield CalendarPane(id="pinned")    # the timeline's day names and all-day row
         with VerticalScroll(can_focus=False):  # keys are the calendar's, not scrolling
@@ -1040,6 +1086,23 @@ class TimelessTUI(App):
             self.notify(f"unknown key binding ids in [keys]: {', '.join(unknown)}",
                         severity="warning")
         self.reload()
+        self._bin = self.now_bin()
+        self.set_interval(5, self.tick, name="follow the time")
+
+    def now_bin(self) -> tuple[date, int]:
+        now = self.clock().astimezone(self.zone)
+        return now.date(), (now.hour * 60 + now.minute) // timeline.SCALE
+
+    def tick(self):
+        """Draw again when the time moves to the next line or day."""
+        now = self.now_bin()
+        if now == self._bin:
+            return
+        self._bin = now
+        if self.days:
+            self.draw()
+        if isinstance(self.screen, MeetScreen):
+            self.screen.draw()
 
     CALENDAR_ONLY = {"view", "move", "select", "today", "open", "new", "toggle_layout",
                      "scroll_window", "shift"}
@@ -1116,6 +1179,26 @@ class TimelessTUI(App):
             return color.rgb(color.parse(self.get_css_variables()["background"]))
         except (KeyError, ValueError):
             return self.terminal.background
+
+    @property
+    def now_style(self) -> Style:
+        """The time of day on the left that holds the present."""
+        try:
+            accent = color.parse(self.get_css_variables()["accent"])
+        except (KeyError, ValueError):
+            accent = "#ffa62b"
+        return Style(color=color.text_on(accent), bgcolor=accent, bold=True)
+
+    def today_style(self, day: date, tz: str | None = None) -> Style:
+        """Today's background (today in zone tz, else ours), set apart
+        from the other days'."""
+        if day != self.clock().astimezone(ZoneInfo(tz) if tz else self.zone).date():
+            return Style()
+        return Style(bgcolor=color.raised(self.background))
+
+    def tinted(self, cell: Text, day: date, tz: str | None = None) -> Padding:
+        """A table cell for day, its background filled to the cell's width."""
+        return Padding(cell, 0, style=self.today_style(day, tz) + _at(day), expand=True)
 
     def color_of(self, occ: Occurrence) -> str:
         return color.of(occ.event, self.source_colors)
@@ -1247,8 +1330,7 @@ class TimelessTUI(App):
         cells = []
         for day, lines in zip(self.days, columns):
             cell = Text("\n").join(lines + [Text("")] * (tallest - len(lines)))
-            cell.style = _at(day)
-            cells.append(cell)
+            cells.append(self.tinted(cell, day))
         table.add_row(*cells)
         return table
 
@@ -1265,12 +1347,16 @@ class TimelessTUI(App):
         gutter, col = 8, (width - 8) // len(days)
         selected = self.preview[1] if self.preview else self.selected()
 
+        # today set apart, when among other days
+        shades = [self.today_style(d.day) if len(days) > 1 else Style() for d in days]
+
         def row(label: Text | str, cells: list[Text], meta: list[Style]) -> Text:
             out = Text(label) if isinstance(label, str) else label
             out.truncate(gutter, pad=True)
-            for cell, at in zip(cells, meta):
+            for cell, at, shade in zip(cells, meta, shades):
                 cell = Text(" ") + cell
                 cell.truncate(col, overflow="ellipsis", pad=True)
+                cell.style = shade
                 cell.stylize(at)
                 out.append_text(cell)
             return out
@@ -1283,11 +1369,15 @@ class TimelessTUI(App):
         head.append(row(Text("all day", style="dim"),
                         [self._all_day(d, selected) for d in days], whole))
         cells = [self._timeline_cells(d, col - 1, template, selected) for d in days]
+        now = self.clock().astimezone(self.zone)
+        at_now = next((d.line_at(now) for d in days if d.line_at(now) is not None), None)
         body = []
         for line in range(days[0].lines):
             label = days[0].label(line)
             gut = Text(label, style="") if label.endswith(":00") \
                 else Text("   " + label[2:], style="dim")
+            if line == at_now:
+                gut.stylize(self.now_style)
             minute = days[0].minute(line)
             body.append(row(gut, [c[line] for c in cells], [_at(d.day, minute) for d in days]))
         return Text("\n").join(head), Text("\n").join(body)
@@ -1367,9 +1457,7 @@ class TimelessTUI(App):
                 if len(shown) < len(occs):
                     lines.append(Text(f"+{len(occs) - len(shown)} more", style="dim"))
                 lines += [Text("")] * (per_cell + 1 - len(lines))
-                cell = Text("\n").join(lines)
-                cell.style = _at(day)
-                cells.append(cell)
+                cells.append(self.tinted(Text("\n").join(lines), day))
             table.add_row(*cells)
         return table
 

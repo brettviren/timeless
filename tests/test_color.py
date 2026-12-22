@@ -52,6 +52,12 @@ def test_readable_contrast():
     assert color.text_on("#f6bf26") == "#000000" and color.text_on("#3f51b5") == "#ffffff"
 
 
+def test_raised():
+    dark, light = (18, 18, 18), (240, 240, 240)
+    assert color.luminance(color.rgb(color.raised(dark))) > color.luminance(dark)
+    assert color.luminance(color.rgb(color.raised(light))) < color.luminance(light)
+
+
 def test_quantize():
     assert color.quantize256("#ff0000") == 196
     assert color.quantize256("#808080") in (244, 8)

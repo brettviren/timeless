@@ -11,7 +11,8 @@ from timeless.model import Event  # noqa: E402
 from timeless.store import Store  # noqa: E402
 from textual.containers import VerticalScroll  # noqa: E402
 
-from timeless.tui import ChoiceScreen, EventScreen, FormScreen, TextScreen, TimelessTUI  # noqa: E402
+from timeless.tui import (ChoiceScreen, Clock, EventScreen, FormScreen, TextScreen,  # noqa: E402
+                          TimelessTUI)
 
 TZ = "America/New_York"
 NOW = datetime(2026, 12, 21, 9, 0, tzinfo=ZoneInfo(TZ))
@@ -154,6 +155,35 @@ def test_timeline(settings):
         await pilot.press("v")
         assert ":15" not in text_of(app)
     drive(settings, [], check)
+
+
+def test_now_and_today(settings):
+    now = [datetime(2026, 12, 22, 14, 40, tzinfo=ZoneInfo(TZ))]
+
+    def marked(app) -> list[str]:
+        """The times of day drawn as now."""
+        return [line.plain.strip() for line in app.query_one("#body").content.split("\n")
+                if any(s.style == app.now_style for s in line.spans)]
+
+    async def go():
+        app = TimelessTUI(settings, date(2026, 12, 22), "week", clock=lambda: now[0])
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            # the date and time to the minute, at the header's right
+            assert str(app.screen.query_one(Clock).render()) == "Tue 2026-12-22 14:40"
+            # today's column set apart from the others
+            cells = [c._cells[0] for c in app.query_one("#body").content.columns]
+            assert [c.style.bgcolor is not None for c in cells] == [
+                False, True, False, False, False, False, False]
+            await pilot.press("v")
+            assert [m[:3] for m in marked(app)] == [":30"]
+            now[0] += timedelta(minutes=20)                   # 15:00: drawn again
+            app.tick()
+            assert [m[:5] for m in marked(app)] == ["15:00"]
+            now[0] += timedelta(days=7)                       # not this week
+            app.tick()
+            assert marked(app) == []
+    asyncio.run(go())
 
 
 def test_timeline_follows(settings):

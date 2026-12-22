@@ -14,6 +14,12 @@ timeless tui -v month 2027-03-01
 - **month**: a grid with the hour and title of as many meetings as fit
   in each day, and "+N more" when some don't
 
+The header shows the date and time to the minute at its right.  Today
+is shaded a little lighter (darker on a light background) in the week
+and month views, and the time of day on the left that holds the
+present is highlighted wherever it is shown: the timeline's 15 minute
+line, or the slot in a [scheduling](meet.md)'s day and week grids.
+
 ## Timeline
 
 Press `v` in the day or week view to switch between the list and a

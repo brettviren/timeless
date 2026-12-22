@@ -74,6 +74,14 @@ class Day:
         minutes = self.minute(line)
         return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
+    def line_at(self, when: datetime) -> int | None:
+        """The line holding the wall-clock time when (in the day's zone),
+        or None if when is on another day or before the first line."""
+        if when.date() != self.day:
+            return None
+        line = (when.hour * 60 + when.minute) // SCALE - self.first
+        return line if line >= 0 else None
+
 
 def layout(occs: list[Occurrence], day: date, tz: str, first: int = 0) -> Day:
     """Place the occurrences of day (in zone tz) on the day's lines from

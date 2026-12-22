@@ -189,6 +189,13 @@ def tint(color: str, background: RGB, strength: float = 0.35) -> str:
     return to_hex(mix(background, rgb(color), strength))
 
 
+def raised(background: RGB, strength: float = 0.08) -> str:
+    """The background set apart a little: lighter if it is dark, darker
+    if it is light (for today in the views)."""
+    toward = (255, 255, 255) if is_dark(background) else (0, 0, 0)
+    return to_hex(mix(background, toward, strength))
+
+
 def text_on(color: str) -> str:
     """Black or white, whichever reads better on color."""
     c = rgb(color)

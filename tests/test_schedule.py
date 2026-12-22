@@ -140,6 +140,13 @@ def test_store(tmp_path):
             store.resolve_scheduling("kick")
 
 
+def test_current_slot():
+    result = schedule.evaluate(kickoff(), [], [], [])
+    assert result.current(datetime(2027, 1, 5, 14, 40, tzinfo=NY)) == at(result, 5, "14:30")
+    assert result.current(datetime(2027, 1, 5, 14, 30, tzinfo=NY)) == at(result, 5, "14:30")
+    assert result.current(datetime(2027, 1, 5, 20, 0, tzinfo=NY)) is None   # out of bounds
+
+
 def test_attribution():
     sched = kickoff(bounds="free 2027-01-08 14:00-16:00")
     entries = [entry("Alice", "free all", 1),
