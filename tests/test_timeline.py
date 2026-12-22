@@ -36,6 +36,16 @@ def test_layout_whole_day():
     assert day.lanes_at(38) == 1 and day.lanes_at(58) == 2
 
 
+def test_first_line():
+    days = [DAY, DAY + timedelta(days=1)]
+    occs = [[occ("A", 14), occ("Holiday", 0, all_day=True)], [occ("B", 9, 45, day=23)]]
+    assert timeline.first_line(occs, days, TZ) == 36        # 09:00
+    assert timeline.first_line([[], []], days, TZ) == 32    # nothing timed: 08:00
+    day = timeline.layout(occs[0], DAY, TZ, first=36)
+    assert day.lines == 60 and day.label(0) == "09:00" and day.minute(1) == 9 * 60 + 15
+    assert day.blocks[0].top == 20
+
+
 def test_line_of():
     assert timeline.line_of(occ("x", 17, 30), DAY, TZ) == 70
     assert timeline.line_of(occ("x", 23, 0, 120, day=21), DAY, TZ) == 0

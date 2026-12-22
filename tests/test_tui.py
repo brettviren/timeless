@@ -141,31 +141,36 @@ def test_timeline(settings):
         await pilot.press("v")
         scroll = app.query_one(VerticalScroll)
         out = text_of(app)
-        assert "00:00" in out and "23:45" not in out and ":15" in out    # 15 min a line
-        assert "Group" in out and "Revi" in out
+        # from the hour of the week's earliest event, 15 min a line, to midnight
+        assert out.startswith("14:00") and "13:45" not in out and ":15" in out
+        assert "23:00" in out and "Group" in out and "Revi" in out
         assert "Mon 21" in text_of(app, "#pinned") and "all day" in text_of(app, "#pinned")
         assert "15 min a line" in str(app.query_one("#heading").content)
-        assert scroll.scroll_y == 8 * 4 - 2                 # 08:00 near the top
-        await pilot.press("J", "J")
-        assert scroll.scroll_y == 10 * 4 - 2
+        assert scroll.scroll_y == 0
+        await pilot.press("J")
+        assert scroll.scroll_y == 4
         await pilot.press("K")
-        assert scroll.scroll_y == 9 * 4 - 2
+        assert scroll.scroll_y == 0
         await pilot.press("v")
-        assert ":15" not in text_of(app) and scroll.scroll_y == 0
+        assert ":15" not in text_of(app)
     drive(settings, [], check)
 
 
 def test_timeline_follows(settings):
+    with Store(settings.database) as store:
+        store.save(Event("Late", datetime(2026, 12, 22, 22), TZ))
+        store.save(Event("Early", datetime(2026, 12, 24, 7, 30), TZ))
+
     async def check(app, pilot, _):
-        await pilot.press("v", "right", "d")
+        await pilot.press("v", "right")
         scroll = app.query_one(VerticalScroll)
-        assert scroll.scroll_y == 14 * 4 - 2            # day view: the selected, near the top
-        await pilot.press(*"K" * 20)
-        assert scroll.scroll_y == 0
-        await pilot.press("down")                       # Review at 14:30: scrolled to
+        assert text_of(app).startswith("07:00") and scroll.scroll_y == 0
+        await pilot.press("down", "down")               # Late at 22:00: scrolled to
         await pilot.pause()
         top, bottom = scroll.scroll_y, scroll.scroll_y + scroll.size.height
-        assert top <= 14 * 4 + 2 < bottom
+        assert top <= (22 - 7) * 4 < bottom
+        await pilot.press("d")                          # Tue alone: from 14:00, at the top
+        assert text_of(app).startswith("14:00")
     drive(settings, [], check, size=(140, 20))
 
 
@@ -217,6 +222,7 @@ def test_drag_across_days(settings):
         await pilot.mouse_down(widget, offset=(rx, ry))
         await pilot.hover(widget, offset=(x, ry + 3))
         assert "move Review to Thu 24 14:30" in str(app.query_one("#heading").content)
+        assert not app.screen._selecting                # dragging moves, doesn't select
         await pilot.mouse_up(widget, offset=(rx, ry))     # let go where it was: no move
         assert isinstance(app.screen, EventScreen)
         await pilot.press("escape")
@@ -235,26 +241,38 @@ def test_drag_across_days(settings):
 
 def test_drag_in_timeline(settings):
     async def check(app, pilot, _):
-        await pilot.press("v", "J", "J")                # 10:00 near the top
-        scroll = app.query_one(VerticalScroll)
+        await pilot.press("v")
         widget, (rx, ry) = find(app, "Revi")
         wed = find(app, "Wed 23", "#pinned")[1][0]
-        # grabbed at its first line (14:30), let go a line under 15:45 on Wednesday
-        await drag(pilot, (widget, (rx, ry)), (widget, (wed + 2, ry + 6)))
+        # grabbed at its first line (14:30), dragged a line under 15:45 on Wednesday:
+        # the block is drawn there as it goes, the store unchanged until let go
+        await pilot.mouse_down(widget, offset=(rx, ry))
+        await pilot.hover(widget, offset=(wed + 2, ry + 6))
+        x, y = find(app, "Revi")[1]
+        assert wed - 1 <= x < wed + 15 and y == (16 - 14) * 4    # 16:00, from 14:00 on
+        assert "move Review to Wed 23 16:00" in str(app.query_one("#heading").content)
+        assert app.store.resolve("review").start == datetime(2026, 12, 22, 14, 30)
+        await pilot.hover(widget, offset=(wed + 2, ry + 2))
+        x, y = find(app, "Revi")[1]
+        assert wed - 1 <= x < wed + 15 and y == 4                # 15:00
+        await pilot.hover(widget, offset=(wed + 2, ry + 6))
+        await pilot.mouse_up(widget, offset=(wed + 2, ry + 6))
+        await pilot.pause()
         review = app.store.resolve("review")
         assert review.start == datetime(2026, 12, 23, 16) and review.duration == timedelta(hours=1)
+        assert app.preview is None
         # one occurrence of a repeating event moves on its own
         widget, (gx, gy) = find(app, "Group")
-        await drag(pilot, (widget, (gx, gy)), (widget, (gx, gy - 8)))
+        await drag(pilot, (widget, (gx, gy)), (widget, (gx, gy + 8)))
         group = app.store.resolve("group")
         assert datetime(2026, 12, 22, 14) in group.exdates
         moved = app.selected().event
-        assert moved.start == datetime(2026, 12, 22, 12) and not moved.rrule
+        assert moved.start == datetime(2026, 12, 22, 16) and not moved.rrule
         # a timed event dropped on the all-day row changes only its day
+        assert text_of(app).startswith("16:00")        # now the earliest
         pinned, (px, py) = find(app, "all day", "#pinned")
-        await drag(pilot, (widget, (gx, gy - 8)), (pinned, (wed + 2, py)))
-        assert app.store.get(moved.uid).start == datetime(2026, 12, 23, 12)
-        assert scroll.scroll_y > 0
+        await drag(pilot, find(app, "Group"), (pinned, (wed + 2, py)))
+        assert app.store.get(moved.uid).start == datetime(2026, 12, 23, 16)
     drive(settings, [], check)
 
 

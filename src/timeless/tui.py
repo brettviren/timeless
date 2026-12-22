@@ -361,7 +361,10 @@ class EventScreen(Screen):
 
 class CalendarPane(Static):
     """Calendar text whose styles say what is drawn where (see _at and
-    TimelessTUI.hit); presses and releases on it go to the app."""
+    TimelessTUI.hit); presses and releases on it go to the app.  Its text
+    can't be selected: dragging is for moving events."""
+
+    ALLOW_SELECT = False
 
     def _meta(self, event) -> dict:
         return self.screen.get_style_at(event.screen_x, event.screen_y).meta
@@ -451,6 +454,8 @@ class TimelessTUI(App):
         self.timeline = False    # day and week as a timeline rather than a list
         self.hits: list[Occurrence] = []   # what the mouse can find, see hit()
         self.dragging: dict | None = None  # what a mouse press began on
+        self.preview: tuple[Occurrence, Occurrence] | None = None  # dragged: from, to
+        self.drawn: list[list[Occurrence]] = []  # occs as drawn, with the preview
         self.days: list[date] = []
         self._events = None          # see events()
         self._span = None            # bounds of _found
@@ -579,6 +584,12 @@ class TimelessTUI(App):
 
     def draw(self):
         self.hits = []
+        self.drawn = self.occs
+        if self.preview is not None:
+            old, new = self.preview
+            found = sorted((new if query.order(o) == query.order(old) else o
+                            for o in self._found), key=query.order)
+            self.drawn = query.per_day(found, self.tz, self.days)
         self.query_one("#body", Static).update(self.draw_body())
         self.query_one("#heading", Static).update(self.heading())
         if isinstance(self.screen, EventScreen):
@@ -605,6 +616,13 @@ class TimelessTUI(App):
         if self.timeline and self.view != "month":
             heading += f"    [dim]{timeline.SCALE} min a line   J K scroll   v list[/]"
         return f"{heading}    [dim]? for keys[/]"
+
+    def marked(self, day: date, i: int, occ: Occurrence) -> bool:
+        """Whether to highlight occ, the i-th on day: the one being
+        dragged, else the selected one."""
+        if self.preview is not None:
+            return occ is self.preview[1]
+        return day == self.day and i == self.sel
 
     def hit(self, occ: Occurrence) -> Style:
         """Style marking text as showing occ, for the mouse."""
@@ -633,12 +651,13 @@ class TimelessTUI(App):
         return out
 
     def draw_day(self):
-        todays = self.todays()
+        todays = self.drawn[self.days.index(self.day)]
         if not todays:
             return Text("nothing scheduled  (n to add an event)", style="dim")
         lines = []
         for i, occ in enumerate(todays):
-            lines.append(self.line("tui-day", occ, i == self.sel, swatch=True, day=self.day))
+            lines.append(self.line("tui-day", occ, self.marked(self.day, i, occ), swatch=True,
+                                   day=self.day))
             lines.append(Text(""))
         return Group(*lines)
 
@@ -653,8 +672,8 @@ class TimelessTUI(App):
         for day in self.days:
             table.add_column(self._day_header(day, "%a %d"), no_wrap=True,
                              overflow="ellipsis", ratio=1)
-        columns = [[self.line("tui-week", o, day == self.day and i == self.sel, day=day)
-                    for i, o in enumerate(occs)] for day, occs in zip(self.days, self.occs)]
+        columns = [[self.line("tui-week", o, self.marked(day, i, o), day=day)
+                    for i, o in enumerate(occs)] for day, occs in zip(self.days, self.drawn)]
         # as tall as the view, so that any of a day's column is the day
         height = self.query_one(VerticalScroll).size.height or self.size.height - 3
         tallest = max(height - 3, *(len(c) for c in columns))
@@ -671,9 +690,13 @@ class TimelessTUI(App):
         each event a block as long as it lasts: the day names and all-day
         row to pin above, and the lines of the whole day."""
         width = (self.query_one(VerticalScroll).size.width or self.size.width) - 3
-        days = [timeline.layout(occs, day, self.tz) for day, occs in zip(self.days, self.occs)]
+        # from the hour of the earliest event (not moved by a drag, which
+        # would shift the lines under the pointer)
+        first = timeline.first_line(self.occs, self.days, self.tz)
+        days = [timeline.layout(occs, day, self.tz, first)
+                for day, occs in zip(self.days, self.drawn)]
         gutter, col = 8, (width - 8) // len(days)
-        selected = self.selected()
+        selected = self.preview[1] if self.preview else self.selected()
 
         def row(label: Text | str, cells: list[Text], meta: list[Style]) -> Text:
             out = Text(label) if isinstance(label, str) else label
@@ -694,11 +717,11 @@ class TimelessTUI(App):
                         [self._all_day(d, selected) for d in days], whole))
         cells = [self._timeline_cells(d, col - 1, template, selected) for d in days]
         body = []
-        for line in range(timeline.LINES):
+        for line in range(days[0].lines):
             label = days[0].label(line)
             gut = Text(label, style="") if label.endswith(":00") \
                 else Text("   " + label[2:], style="dim")
-            minute = timeline.Day.minute(line)
+            minute = days[0].minute(line)
             body.append(row(gut, [c[line] for c in cells], [_at(d.day, minute) for d in days]))
         return Text("\n").join(head), Text("\n").join(body)
 
@@ -709,7 +732,7 @@ class TimelessTUI(App):
             return Text("")
         keys = [query.order(o) for o in day.all_day]
         chosen = selected is not None and query.order(selected) in keys \
-            and day.day == self.day
+            and (self.preview is not None or day.day == self.day)
         shown = selected if chosen else day.all_day[0]
         text = self.line("tui-week", shown, chosen, day=day.day)
         if len(day.all_day) > 1:
@@ -766,13 +789,14 @@ class TimelessTUI(App):
         for row in rows:
             cells = []
             for day in row:
-                occs = self.occs[self.days.index(day)]
+                occs = self.drawn[self.days.index(day)]
                 head = self._day_header(day, "%d")
                 if day.month != self.day.month:
                     head.stylize("dim")
                 lines = [head]
                 shown = occs if len(occs) <= per_cell else occs[:per_cell - 1]
-                lines += [self.line("tui-month", o, False, day=day) for o in shown]
+                lines += [self.line("tui-month", o, self.preview is not None
+                                    and o is self.preview[1], day=day) for o in shown]
                 if len(shown) < len(occs):
                     lines.append(Text(f"+{len(occs) - len(shown)} more", style="dim"))
                 lines += [Text("")] * (per_cell + 1 - len(lines))
@@ -812,20 +836,18 @@ class TimelessTUI(App):
         self.draw()
 
     def follow(self, top: bool = False):
-        """Scroll the timeline to show the selected event (or 08:00 with
-        none), near the top if top, else as little as will do."""
+        """Scroll the timeline to show the selected event, from its top if
+        top (where the earliest event is), else as little as will do."""
         scroll = self.query_one(VerticalScroll)
-        if not self.timeline or self.view == "month":
-            if top:
-                scroll.scroll_home(animate=False)
-            return
-        occ = self.selected()
-        line = timeline.DEFAULT_TOP if occ is None else timeline.line_of(occ, self.day, self.tz)
         if top:
-            self.call_after_refresh(scroll.scroll_to, y=max(0, line - 2), animate=False)
-        else:
-            self.call_after_refresh(scroll.scroll_to_region, Region(0, max(0, line - 1), 1, 3),
-                                    animate=False)
+            scroll.scroll_home(animate=False)
+        occ = self.selected()
+        if not self.timeline or self.view == "month" or occ is None:
+            return
+        line = timeline.line_of(occ, self.day, self.tz) \
+            - timeline.first_line(self.occs, self.days, self.tz)
+        self.call_after_refresh(scroll.scroll_to_region, Region(0, max(0, line - 1), 1, 3),
+                                animate=False)
 
     def action_toggle_layout(self):
         self.timeline = not self.timeline
@@ -883,43 +905,54 @@ class TimelessTUI(App):
     # dragged moves by the days (and in the timeline the time) it was dragged
 
     def press_at(self, meta: dict):
-        self.dragging = meta if "day" in meta else None
+        self.dragging = dict(meta) if "day" in meta else None
+        if self.dragging and "occ" in meta:
+            self.dragging["occ"] = self.hits[meta["occ"]]
 
     def _dragged(self, meta: dict) -> tuple[Occurrence, timedelta] | None:
         """The occurrence being dragged and how far, if it is."""
         start = self.dragging
         if not start or "occ" not in start or "day" not in meta:
             return None
-        occ = self.hits[start["occ"]]
+        occ = start["occ"]
         delta = timedelta(days=meta["day"] - start["day"])
         if "minute" in start and "minute" in meta and not occ.event.all_day:
             delta += timedelta(minutes=meta["minute"] - start["minute"])
         return occ, delta
 
     def drag_over(self, meta: dict):
+        """Draw the dragged occurrence where it would go if let go here."""
         dragged = self._dragged(meta)
-        if dragged and dragged[1]:
-            occ, delta = dragged
-            to = occ.start.astimezone(self.zone) + delta
+        if dragged is None:
+            return
+        occ, delta = dragged
+        moved = Occurrence(occ.event, occ.start + delta)
+        preview = (occ, moved) if delta else None
+        if (preview and preview[1].start) == (self.preview and self.preview[1].start):
+            return
+        self.preview = preview
+        self.draw()
+        if delta:
+            to = moved.start.astimezone(self.zone)
             when = f"{to:%a %d}" if occ.event.all_day else f"{to:%a %d %H:%M}"
             self.query_one("#heading", Static).update(
                 self.heading(f"move {occ.event.title} to {when}"))
 
     def release_at(self, meta: dict):
         start, dragged = self.dragging, self._dragged(meta)
-        self.dragging = None
+        self.dragging = self.preview = None
         if start is None:
             return
         if dragged and dragged[1]:
             self.move(dragged[0], dragged[1], dragged[1])
-        elif "occ" in start and meta.get("occ") == start["occ"]:
-            occ, day = self.hits[start["occ"]], date.fromordinal(start["day"])
-            self.show(occ, day)
+        elif "occ" in start and "occ" in meta \
+                and query.order(self.hits[meta["occ"]]) == query.order(start["occ"]):
+            self.show(start["occ"], date.fromordinal(start["day"]))
             self.action_open()
         elif meta.get("day") == start["day"]:
             self.go(date.fromordinal(start["day"]))
         else:
-            self.draw()   # drop the drag note
+            self.draw()   # drop the drag preview
 
     def action_reload(self):
         self.reload(fresh=True)
