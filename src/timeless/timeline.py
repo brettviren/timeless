@@ -1,10 +1,9 @@
 """Lay out a day's occurrences on a timeline of text lines.
 
-A window of some hours of the day is cut into lines of a fixed number of
-minutes (the scale).  Each timed occurrence becomes a block spanning the
-lines its time covers (at least one), in a lane of its own where blocks
-would overlap.  All-day occurrences are kept apart, and those wholly
-before or after the window are counted.
+The whole day is cut into lines of SCALE minutes.  Each timed occurrence
+becomes a block spanning the lines its time covers (at least one), in a
+lane of its own where blocks would overlap.  All-day occurrences are
+kept apart.
 """
 
 from dataclasses import dataclass, field
@@ -13,35 +12,18 @@ from zoneinfo import ZoneInfo
 
 from .model import Occurrence
 
-SCALES = (15, 30, 60)          # minutes per line, finest first
-HOURS = 8                      # the window
-DEFAULT_START = 8 * 60         # minutes after midnight
+SCALE = 15                     # minutes a line
+LINES = 24 * 60 // SCALE       # lines a day
+DEFAULT_TOP = 8 * 60 // SCALE  # line shown first when nothing is selected
 
 
-def scale_for(lines: int, hours: int = HOURS) -> int | None:
-    """The finest scale showing the window in at most lines, None if even
-    the coarsest needs more."""
-    for minutes in SCALES:
-        if hours * 60 // minutes <= lines:
-            return minutes
-    return None
-
-
-def clamp_start(start: int, hours: int = HOURS) -> int:
-    """A window start (minutes after midnight) kept within the day."""
-    return max(0, min(start, 24 * 60 - hours * 60))
-
-
-def follow(start: int, occ: Occurrence, tz: str, hours: int = HOURS) -> int:
-    """The window start, moved by whole hours if needed so that occ starts
-    inside the window."""
-    local = occ.start.astimezone(ZoneInfo(tz))
-    minute = local.hour * 60 + local.minute
-    if occ.event.all_day or start <= minute < start + hours * 60:
-        return start
-    if minute < start:
-        return clamp_start(minute // 60 * 60, hours)
-    return clamp_start((minute - hours * 60) // 60 * 60 + 60, hours)
+def line_of(occ: Occurrence, day: date, tz: str) -> int:
+    """The line at which occ begins on day (0 if all day or from before)."""
+    if occ.event.all_day:
+        return 0
+    lo = datetime.combine(day, time()).replace(tzinfo=ZoneInfo(tz))
+    minutes = max(0, int((occ.start - lo).total_seconds()) // 60)
+    return min(LINES - 1, minutes // SCALE)
 
 
 @dataclass
@@ -51,55 +33,48 @@ class Block:
     height: int                # lines
     lane: int = 0
     lanes: int = 1             # lanes of the group of blocks overlapping it
-    clipped_top: bool = False  # began before the window
+    clipped_top: bool = False  # began the day before
     clipped_bottom: bool = False
 
 
 @dataclass
 class Day:
     day: date
-    lines: int
-    scale: int
-    start: int                 # window start, minutes after midnight
     blocks: list[Block] = field(default_factory=list)
     all_day: list[Occurrence] = field(default_factory=list)
-    before: int = 0            # occurrences ending at or before the window
-    after: int = 0             # occurrences starting at or after its end
+    lines: int = LINES
 
     def lanes_at(self, line: int) -> int:
         """How many lanes the line is split into."""
         return max((b.lanes for b in self.blocks if b.top <= line < b.top + b.height),
                    default=1)
 
+    @staticmethod
+    def minute(line: int) -> int:
+        """The minute of the day at which a line starts."""
+        return line * SCALE
+
     def label(self, line: int) -> str:
         """The time of day at the start of a line, as HH:MM."""
-        minutes = self.start + line * self.scale
+        minutes = self.minute(line)
         return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
-def layout(occs: list[Occurrence], day: date, tz: str, scale: int,
-           start: int = DEFAULT_START, hours: int = HOURS) -> Day:
-    """Place the occurrences of day (in zone tz) on the window of hours
-    starting start minutes after midnight, scale minutes per line."""
+def layout(occs: list[Occurrence], day: date, tz: str) -> Day:
+    """Place the occurrences of day (in zone tz) on the day's lines."""
     zone = ZoneInfo(tz)
-    lines = hours * 60 // scale
-    lo = datetime.combine(day, time()).replace(tzinfo=zone) + timedelta(minutes=start)
-    hi = lo + timedelta(hours=hours)
-    out = Day(day, lines, scale, start)
-    step = timedelta(minutes=scale)
+    lo = datetime.combine(day, time()).replace(tzinfo=zone)
+    hi = datetime.combine(day + timedelta(days=1), time()).replace(tzinfo=zone)
+    out = Day(day)
+    step = timedelta(minutes=SCALE)
     for occ in occs:
         if occ.event.all_day:
             out.all_day.append(occ)
-        elif occ.end <= lo:
-            out.before += 1
-        elif occ.start >= hi:
-            out.after += 1
-        else:
-            first = max(occ.start, lo)
-            last = min(occ.end, hi)
-            top = int((first - lo) / step)
+        elif occ.start < hi and occ.end > lo:
+            first, last = max(occ.start, lo), min(occ.end, hi)
+            top = min(int((first - lo) / step), LINES - 1)
             bottom = max(top + 1, -int(-(last - lo) // step))  # ceiling
-            out.blocks.append(Block(occ, top, min(bottom, lines) - top,
+            out.blocks.append(Block(occ, top, min(bottom, LINES) - top,
                                     clipped_top=occ.start < lo, clipped_bottom=occ.end > hi))
     _assign_lanes(out)
     return out

@@ -9,6 +9,8 @@ pytest.importorskip("textual")
 from timeless.config import Settings  # noqa: E402
 from timeless.model import Event  # noqa: E402
 from timeless.store import Store  # noqa: E402
+from textual.containers import VerticalScroll  # noqa: E402
+
 from timeless.tui import EventScreen, FormScreen, TextScreen, TimelessTUI  # noqa: E402
 
 TZ = "America/New_York"
@@ -137,35 +139,123 @@ def test_event_view_navigation(settings):
 def test_timeline(settings):
     async def check(app, pilot, _):
         await pilot.press("v")
+        scroll = app.query_one(VerticalScroll)
         out = text_of(app)
-        assert "08:00" in out and ":15" in out and "Group" in out and "Revi" in out
-        heading = str(app.query_one("#heading").content)
-        assert "08:00–16:00, 15 min a line" in heading
-        await pilot.press("J", "J", "J")
-        assert app.window == 11 * 60
-        assert "10:00" not in text_of(app) and "18:00" in text_of(app)
+        assert "00:00" in out and "23:45" not in out and ":15" in out    # 15 min a line
+        assert "Group" in out and "Revi" in out
+        assert "Mon 21" in text_of(app, "#pinned") and "all day" in text_of(app, "#pinned")
+        assert "15 min a line" in str(app.query_one("#heading").content)
+        assert scroll.scroll_y == 8 * 4 - 2                 # 08:00 near the top
+        await pilot.press("J", "J")
+        assert scroll.scroll_y == 10 * 4 - 2
         await pilot.press("K")
-        assert app.window == 10 * 60
+        assert scroll.scroll_y == 9 * 4 - 2
         await pilot.press("v")
-        assert ":15" not in text_of(app)
+        assert ":15" not in text_of(app) and scroll.scroll_y == 0
     drive(settings, [], check)
 
 
-def test_timeline_follows_and_falls_back(settings):
+def test_timeline_follows(settings):
     async def check(app, pilot, _):
         await pilot.press("v", "right", "d")
-        assert "↑ 1 earlier" not in text_of(app)
-        await pilot.press("K", "K", "K", "K", "K", "K", "K", "K")
-        assert app.window == 0 and "↓ 2 later" in text_of(app)
+        scroll = app.query_one(VerticalScroll)
+        assert scroll.scroll_y == 14 * 4 - 2            # day view: the selected, near the top
+        await pilot.press(*"K" * 20)
+        assert scroll.scroll_y == 0
         await pilot.press("down")                       # Review at 14:30: scrolled to
-        assert app.window == 7 * 60
+        await pilot.pause()
+        top, bottom = scroll.scroll_y, scroll.scroll_y + scroll.size.height
+        assert top <= 14 * 4 + 2 < bottom
+    drive(settings, [], check, size=(140, 20))
+
+
+def find(app, needle, sel="#body"):
+    """Where needle shows in a calendar pane: the widget to point the mouse
+    at and the offset there."""
+    from rich.console import Console
+    pane = app.query_one(sel)
+    console = Console(width=pane.content_size.width, record=True, file=open("/dev/null", "w"))
+    console.print(pane.content)
+    for y, line in enumerate(console.export_text().splitlines()):
+        if needle in line:
+            x = line.index(needle) + 1                  # the pane's padding
+            if sel == "#body":
+                scroll = app.query_one(VerticalScroll)
+                return scroll, (x, y - int(scroll.scroll_y))
+            return pane, (x, y)
+    raise AssertionError(f"{needle!r} not shown")
+
+
+async def drag(pilot, start, end):
+    await pilot.mouse_down(start[0], offset=start[1])
+    await pilot.hover(end[0], offset=end[1])
+    await pilot.mouse_up(end[0], offset=end[1])
+    await pilot.pause()
+
+
+def test_click(settings):
+    async def check(app, pilot, _):
+        widget, offset = find(app, "Review")
+        await pilot.click(widget, offset=offset)
+        assert isinstance(app.screen, EventScreen) and app.selected().event.title == "Review"
+        await pilot.press("escape")
+        widget, (x, y) = find(app, "Thu 24")
+        await pilot.click(widget, offset=(x, y + 5))    # empty space below Thursday's name
+        assert app.day == date(2026, 12, 24) and not isinstance(app.screen, EventScreen)
+        await pilot.press("v")
+        widget, offset = find(app, "Group")
+        await pilot.click(widget, offset=offset)
+        assert isinstance(app.screen, EventScreen)
+        assert app.selected().event.title == "Group meeting"
     drive(settings, [], check)
 
-    async def short(app, pilot, _):
-        await pilot.press("v")
-        assert "list: too short" in str(app.query_one("#heading").content)
-        assert ":15" not in text_of(app) and "Group" in text_of(app)
-    drive(settings, [], short, size=(140, 10))
+
+def test_drag_across_days(settings):
+    async def check(app, pilot, _):
+        x = find(app, "Thu 24")[1][0]
+        widget, (rx, ry) = find(app, "Review")
+        await pilot.mouse_down(widget, offset=(rx, ry))
+        await pilot.hover(widget, offset=(x, ry + 3))
+        assert "move Review to Thu 24 14:30" in str(app.query_one("#heading").content)
+        await pilot.mouse_up(widget, offset=(rx, ry))     # let go where it was: no move
+        assert isinstance(app.screen, EventScreen)
+        await pilot.press("escape")
+        assert app.store.resolve("review").start == datetime(2026, 12, 22, 14, 30)
+        await drag(pilot, (widget, (rx, ry)), (widget, (x, ry + 3)))
+        review = app.store.resolve("review")
+        assert review.start == datetime(2026, 12, 24, 14, 30)   # same time
+        assert app.day == date(2026, 12, 24) and app.selected().event.title == "Review"
+        await pilot.press("m")                          # month: the 24th to the 31st
+        widget, (x, y) = find(app, "14 Review")
+        target = find(app, "31")[1]
+        await drag(pilot, (widget, (x, y)), (widget, (target[0], target[1] + 1)))
+        assert app.store.resolve("review").start == datetime(2026, 12, 31, 14, 30)
+    drive(settings, [], check)
+
+
+def test_drag_in_timeline(settings):
+    async def check(app, pilot, _):
+        await pilot.press("v", "J", "J")                # 10:00 near the top
+        scroll = app.query_one(VerticalScroll)
+        widget, (rx, ry) = find(app, "Revi")
+        wed = find(app, "Wed 23", "#pinned")[1][0]
+        # grabbed at its first line (14:30), let go a line under 15:45 on Wednesday
+        await drag(pilot, (widget, (rx, ry)), (widget, (wed + 2, ry + 6)))
+        review = app.store.resolve("review")
+        assert review.start == datetime(2026, 12, 23, 16) and review.duration == timedelta(hours=1)
+        # one occurrence of a repeating event moves on its own
+        widget, (gx, gy) = find(app, "Group")
+        await drag(pilot, (widget, (gx, gy)), (widget, (gx, gy - 8)))
+        group = app.store.resolve("group")
+        assert datetime(2026, 12, 22, 14) in group.exdates
+        moved = app.selected().event
+        assert moved.start == datetime(2026, 12, 22, 12) and not moved.rrule
+        # a timed event dropped on the all-day row changes only its day
+        pinned, (px, py) = find(app, "all day", "#pinned")
+        await drag(pilot, (widget, (gx, gy - 8)), (pinned, (wed + 2, py)))
+        assert app.store.get(moved.uid).start == datetime(2026, 12, 23, 12)
+        assert scroll.scroll_y > 0
+    drive(settings, [], check)
 
 
 def test_colors(settings):
@@ -320,7 +410,7 @@ def test_days_and_attendance(settings):
         assert app.selected().event.title == "Group meeting"
         await pilot.press("v")                          # the all-day row of the timeline
         await pilot.press("up")
-        assert "day 2/12" not in text_of(app) and "▪ Vacation ⑧" in text_of(app)
+        assert "▪ Vacation ⑧" in text_of(app, "#pinned")
         await pilot.press("N")
         form = app.screen
         assert form.query_one("#f-start").value == "2026-12-22"

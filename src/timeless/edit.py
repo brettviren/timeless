@@ -240,8 +240,8 @@ def shift(event: Event, start: timedelta, end: timedelta, now: datetime,
     returned for the caller to save along with the series.  Otherwise the
     event itself is changed and returned.
     """
-    if event.all_day:
-        raise ValueError("an all-day event has no time of day to move")
+    if event.all_day and (start % timedelta(days=1) or end % timedelta(days=1)):
+        raise ValueError("an all-day event moves by whole days")
     if event.rrule and on is None and start:
         raise ValueError("moving a whole series would orphan its cancellations; "
                          "move one occurrence")

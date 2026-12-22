@@ -22,6 +22,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.geometry import Region
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
 
@@ -35,7 +36,8 @@ HELP = """\
 Views          d day   w week   m month   enter open (event, or day from month)
 Move           ← → (h l) day   [ ] week   { } month   t today
 Select         ↑ ↓ (k j) event in the day (week rows in the month view)
-Timeline       v list or timeline (day and week)   J K scroll an hour
+Timeline       v list or timeline (day and week, 15 min a line)
+               J K (or the mouse wheel) scroll an hour
 Events         n new   N new all-day (one or more days)   e edit   x remove
                E edit this occurrence only
 Attendance     a attend or not   + = more important   - less important
@@ -44,6 +46,8 @@ Reschedule     alt ↑ ↓ the event earlier, later   shift ↑ ↓ its end earl
                by a line of the timeline (15 min in the list); one occurrence
                of a repeating event moves on its own
 Sync           c check for remote changes   p pull   u push   s sync
+Mouse          click an event to open it, a day to go to it
+               drag an event to another day (list, month) or time (timeline)
 Other          r reload (changes made elsewhere)   ? help   q quit (escape goes back)
 
 In the event view
@@ -66,6 +70,14 @@ Keys can be changed under [keys] in config.toml by these ids, e.g.
 """
 
 INFO_STYLE, SKIP_STYLE = "italic dim", "dim strike"
+
+
+def _at(day: date, minute: int | None = None) -> Style:
+    """Style marking text as showing day (at minute of the day), for the mouse."""
+    meta = {"day": day.toordinal()}
+    if minute is not None:
+        meta["minute"] = minute
+    return Style.from_meta(meta)
 
 
 def _style(skip) -> str:
@@ -347,12 +359,33 @@ class EventScreen(Screen):
 # ---- the calendar
 
 
+class CalendarPane(Static):
+    """Calendar text whose styles say what is drawn where (see _at and
+    TimelessTUI.hit); presses and releases on it go to the app."""
+
+    def _meta(self, event) -> dict:
+        return self.screen.get_style_at(event.screen_x, event.screen_y).meta
+
+    def on_mouse_down(self, event):
+        if event.button == 1:
+            self.capture_mouse()
+            self.app.press_at(self._meta(event))
+
+    def on_mouse_move(self, event):
+        if self.app.dragging is not None:
+            self.app.drag_over(self._meta(event))
+
+    def on_mouse_up(self, event):
+        self.release_mouse()
+        self.app.release_at(self._meta(event))
+
+
 class TimelessTUI(App):
     TITLE = "timeless"
     COMMAND_PALETTE_BINDING = "ctrl+backslash"   # ctrl+p is previous line in forms
     CSS = """
     #heading { padding: 0 1; background: $boost; text-style: bold; }
-    #body { padding: 0 1; }
+    #body, #pinned { padding: 0 1; }
     """
     BINDINGS = [
         Binding("d", "view('day')", "Day", id="calendar.day"),
@@ -416,9 +449,8 @@ class TimelessTUI(App):
         self.view, self.day, self.sel = view, day, 0
         self.ref_time = time(9)  # time of day the event view keeps to across days
         self.timeline = False    # day and week as a timeline rather than a list
-        self.window = timeline.DEFAULT_START
-        self.fits = True         # whether the last timeline asked for fit
-        self.scale = 15          # minutes a line of the last timeline
+        self.hits: list[Occurrence] = []   # what the mouse can find, see hit()
+        self.dragging: dict | None = None  # what a mouse press began on
         self.days: list[date] = []
         self._events = None          # see events()
         self._span = None            # bounds of _found
@@ -430,8 +462,9 @@ class TimelessTUI(App):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static(id="heading")
-        with VerticalScroll():
-            yield Static(id="body")
+        yield CalendarPane(id="pinned")    # the timeline's day names and all-day row
+        with VerticalScroll(can_focus=False):  # keys are the calendar's, not scrolling
+            yield CalendarPane(id="body")
         yield Footer()
 
     def on_mount(self):
@@ -545,20 +578,38 @@ class TimelessTUI(App):
     # drawing
 
     def draw(self):
+        self.hits = []
+        self.query_one("#body", Static).update(self.draw_body())
+        self.query_one("#heading", Static).update(self.heading())
+        if isinstance(self.screen, EventScreen):
+            self.screen.refresh_detail()
+
+    def draw_body(self):
+        pinned = self.query_one("#pinned", Static)
+        pinned.display = self.timeline and self.view != "month"
+        if pinned.display:
+            head, body = self.draw_timeline("tui-day" if self.view == "day" else "tui-week")
+            pinned.update(head)
+            return body
+        return {"day": self.draw_day, "week": self.draw_week, "month": self.draw_month}[
+            self.view]()
+
+    def heading(self, note: str = "") -> str:
         heading = {
             "day": f"Day  {self.day:%A %Y-%m-%d}",
             "week": f"Week  {self.days[0]:%a %Y-%m-%d} – {self.days[-1]:%a %Y-%m-%d}",
             "month": f"Month  {self.day:%B %Y}",
         }[self.view]
-        draw = {"day": self.draw_day, "week": self.draw_week, "month": self.draw_month}
-        self.fits = True
-        self.query_one("#body", Static).update(draw[self.view]())
+        if note:
+            return f"{heading}    [b]{note}[/]"
         if self.timeline and self.view != "month":
-            heading += f"    [dim]{self.window_note}[/]" if self.fits \
-                else "    [dim]list: too short for a timeline[/]"
-        self.query_one("#heading", Static).update(f"{heading}    [dim]? for keys[/]")
-        if isinstance(self.screen, EventScreen):
-            self.screen.refresh_detail()
+            heading += f"    [dim]{timeline.SCALE} min a line   J K scroll   v list[/]"
+        return f"{heading}    [dim]? for keys[/]"
+
+    def hit(self, occ: Occurrence) -> Style:
+        """Style marking text as showing occ, for the mouse."""
+        self.hits.append(occ)
+        return Style.from_meta({"occ": len(self.hits) - 1})
 
     def line(self, template: str, occ: Occurrence, selected: bool,
              swatch: bool = False, day: date | None = None) -> Text:
@@ -568,6 +619,7 @@ class TimelessTUI(App):
         text = Text(self.render_occ(template, occ, day),
                     style=Style.parse(_style(self.skip_of(occ)) or "none")
                     + Style(color=self.fg(occ)))
+        text.stylize(self.hit(occ))
         if selected:
             text.stylize("reverse")
         if not swatch:
@@ -581,8 +633,6 @@ class TimelessTUI(App):
         return out
 
     def draw_day(self):
-        if self.timeline and (grid := self.draw_timeline("tui-day")) is not None:
-            return grid
         todays = self.todays()
         if not todays:
             return Text("nothing scheduled  (n to add an event)", style="dim")
@@ -599,68 +649,58 @@ class TimelessTUI(App):
         return Text(day.strftime(fmt), style=style)
 
     def draw_week(self):
-        if self.timeline and (grid := self.draw_timeline("tui-week")) is not None:
-            return grid
         table = Table(box=box.SIMPLE_HEAD, expand=True, padding=(0, 1))
         for day in self.days:
             table.add_column(self._day_header(day, "%a %d"), no_wrap=True,
                              overflow="ellipsis", ratio=1)
+        columns = [[self.line("tui-week", o, day == self.day and i == self.sel, day=day)
+                    for i, o in enumerate(occs)] for day, occs in zip(self.days, self.occs)]
+        # as tall as the view, so that any of a day's column is the day
+        height = self.query_one(VerticalScroll).size.height or self.size.height - 3
+        tallest = max(height - 3, *(len(c) for c in columns))
         cells = []
-        for day, occs in zip(self.days, self.occs):
-            lines = [self.line("tui-week", o, day == self.day and i == self.sel, day=day)
-                     for i, o in enumerate(occs)]
-            cells.append(Text("\n").join(lines) if lines else Text(""))
+        for day, lines in zip(self.days, columns):
+            cell = Text("\n").join(lines + [Text("")] * (tallest - len(lines)))
+            cell.style = _at(day)
+            cells.append(cell)
         table.add_row(*cells)
         return table
 
-    def draw_timeline(self, template: str):
-        """The days as columns of lines, one per scale minutes, each event a
-        block as long as it lasts.  None if the window doesn't fit."""
-        area = self.query_one(VerticalScroll).size
-        height = area.height or self.size.height - 3
-        width = (area.width or self.size.width) - 3
-        week = len(self.days) > 1
-        has_all_day = any(o.event.all_day for occs in self.occs for o in occs)
-        reserved = 2 + has_all_day + 2 * week
-        scale = timeline.scale_for(height - reserved)
-        if scale is None:
-            self.fits = False
-            return None
-        self.scale = scale
-        days = [timeline.layout(occs, day, self.tz, scale, self.window)
-                for day, occs in zip(self.days, self.occs)]
-        end = self.window + timeline.HOURS * 60
-        self.window_note = (f"{self.window // 60:02d}:00–{end // 60:02d}:00, "
-                            f"{scale} min a line   J K scroll   v list")
+    def draw_timeline(self, template: str) -> tuple[Text, Text]:
+        """The days as columns of lines, one per timeline.SCALE minutes,
+        each event a block as long as it lasts: the day names and all-day
+        row to pin above, and the lines of the whole day."""
+        width = (self.query_one(VerticalScroll).size.width or self.size.width) - 3
+        days = [timeline.layout(occs, day, self.tz) for day, occs in zip(self.days, self.occs)]
         gutter, col = 8, (width - 8) // len(days)
         selected = self.selected()
-        rows = []
 
-        def row(label: Text | str, cells: list[Text]) -> Text:
+        def row(label: Text | str, cells: list[Text], meta: list[Style]) -> Text:
             out = Text(label) if isinstance(label, str) else label
             out.truncate(gutter, pad=True)
-            for cell in cells:
+            for cell, at in zip(cells, meta):
+                cell = Text(" ") + cell
                 cell.truncate(col, overflow="ellipsis", pad=True)
+                cell.stylize(at)
                 out.append_text(cell)
             return out
 
-        if week:
-            rows.append(row("", [Text(" ") + self._day_header(d.day, "%a %d") for d in days]))
-            rows.append(Text("─" * (gutter + col * len(days)), style="dim"))
-        if has_all_day:
-            rows.append(row(Text("all day", style="dim"),
-                            [Text(" ") + self._all_day(d, selected) for d in days]))
-        rows.append(row("", [Text(f" ↑ {d.before} earlier" if d.before else "", style="dim")
-                             for d in days]))
+        whole = [_at(d.day) for d in days]
+        head = []
+        if len(days) > 1:
+            head.append(row("", [self._day_header(d.day, "%a %d") for d in days], whole))
+            head.append(Text("─" * (gutter + col * len(days)), style="dim"))
+        head.append(row(Text("all day", style="dim"),
+                        [self._all_day(d, selected) for d in days], whole))
         cells = [self._timeline_cells(d, col - 1, template, selected) for d in days]
-        for line in range(days[0].lines):
+        body = []
+        for line in range(timeline.LINES):
             label = days[0].label(line)
             gut = Text(label, style="") if label.endswith(":00") \
                 else Text("   " + label[2:], style="dim")
-            rows.append(row(gut, [Text(" ") + c[line] for c in cells]))
-        rows.append(row("", [Text(f" ↓ {d.after} later" if d.after else "", style="dim")
-                             for d in days]))
-        return Text("\n").join(rows)
+            minute = timeline.Day.minute(line)
+            body.append(row(gut, [c[line] for c in cells], [_at(d.day, minute) for d in days]))
+        return Text("\n").join(head), Text("\n").join(body)
 
     def _all_day(self, day: timeline.Day, selected: Occurrence | None) -> Text:
         """The day's all-day occurrences: the selected one or the first,
@@ -688,9 +728,10 @@ class TimelessTUI(App):
             shade = color.tint(self.color_of(occ), bg, (0.3, 0.4)[n % 2])
             if selected is not None and query.order(occ) == query.order(selected):
                 shade = self.fg(occ)
+            at = self.hit(occ)
             style = Style.parse(_style(self.skip_of(occ)) or "none") \
-                + Style(color=color.text_on(shade), bgcolor=shade)
-            edge = Style(color=self.color_of(occ), bgcolor=shade)
+                + Style(color=color.text_on(shade), bgcolor=shade) + at
+            edge = Style(color=self.color_of(occ), bgcolor=shade) + at
             words = self.render_occ(template, occ).splitlines()
             if block.clipped_top:
                 words[0] = "↑ " + words[0]
@@ -735,7 +776,9 @@ class TimelessTUI(App):
                 if len(shown) < len(occs):
                     lines.append(Text(f"+{len(occs) - len(shown)} more", style="dim"))
                 lines += [Text("")] * (per_cell + 1 - len(lines))
-                cells.append(Text("\n").join(lines))
+                cell = Text("\n").join(lines)
+                cell.style = _at(day)
+                cells.append(cell)
             table.add_row(*cells)
         return table
 
@@ -745,8 +788,11 @@ class TimelessTUI(App):
         if day != self.day:
             self.sel = 0
         self.day = day
+        changed = view not in (None, self.view)
         self.view = view or self.view
         self.reload()
+        if changed:
+            self.follow(top=True)
 
     def action_view(self, view: str):
         self.go(self.day, view)
@@ -765,21 +811,31 @@ class TimelessTUI(App):
         self.follow()
         self.draw()
 
-    def follow(self):
-        """Scroll the timeline window to the selected event."""
-        if self.selected() is not None:
-            self.window = timeline.follow(self.window, self.selected(), self.tz)
+    def follow(self, top: bool = False):
+        """Scroll the timeline to show the selected event (or 08:00 with
+        none), near the top if top, else as little as will do."""
+        scroll = self.query_one(VerticalScroll)
+        if not self.timeline or self.view == "month":
+            if top:
+                scroll.scroll_home(animate=False)
+            return
+        occ = self.selected()
+        line = timeline.DEFAULT_TOP if occ is None else timeline.line_of(occ, self.day, self.tz)
+        if top:
+            self.call_after_refresh(scroll.scroll_to, y=max(0, line - 2), animate=False)
+        else:
+            self.call_after_refresh(scroll.scroll_to_region, Region(0, max(0, line - 1), 1, 3),
+                                    animate=False)
 
     def action_toggle_layout(self):
         self.timeline = not self.timeline
-        self.follow()
         self.draw()
+        self.follow(top=True)
 
     def action_scroll_window(self, hours: int):
-        if not self.timeline:
-            return
-        self.window = timeline.clamp_start(self.window + 60 * hours)
-        self.draw()
+        if self.timeline:
+            self.query_one(VerticalScroll).scroll_relative(
+                y=hours * 60 // timeline.SCALE, animate=False)
 
     def action_open(self):
         if self.view == "month":
@@ -823,6 +879,48 @@ class TimelessTUI(App):
         self.go(day)
         self.show(query.nearest(self.todays(), day, self.tz, self.ref_time), day)
 
+    # the mouse: a click on an event opens it, on a day goes there; an event
+    # dragged moves by the days (and in the timeline the time) it was dragged
+
+    def press_at(self, meta: dict):
+        self.dragging = meta if "day" in meta else None
+
+    def _dragged(self, meta: dict) -> tuple[Occurrence, timedelta] | None:
+        """The occurrence being dragged and how far, if it is."""
+        start = self.dragging
+        if not start or "occ" not in start or "day" not in meta:
+            return None
+        occ = self.hits[start["occ"]]
+        delta = timedelta(days=meta["day"] - start["day"])
+        if "minute" in start and "minute" in meta and not occ.event.all_day:
+            delta += timedelta(minutes=meta["minute"] - start["minute"])
+        return occ, delta
+
+    def drag_over(self, meta: dict):
+        dragged = self._dragged(meta)
+        if dragged and dragged[1]:
+            occ, delta = dragged
+            to = occ.start.astimezone(self.zone) + delta
+            when = f"{to:%a %d}" if occ.event.all_day else f"{to:%a %d %H:%M}"
+            self.query_one("#heading", Static).update(
+                self.heading(f"move {occ.event.title} to {when}"))
+
+    def release_at(self, meta: dict):
+        start, dragged = self.dragging, self._dragged(meta)
+        self.dragging = None
+        if start is None:
+            return
+        if dragged and dragged[1]:
+            self.move(dragged[0], dragged[1], dragged[1])
+        elif "occ" in start and meta.get("occ") == start["occ"]:
+            occ, day = self.hits[start["occ"]], date.fromordinal(start["day"])
+            self.show(occ, day)
+            self.action_open()
+        elif meta.get("day") == start["day"]:
+            self.go(date.fromordinal(start["day"]))
+        else:
+            self.draw()   # drop the drag note
+
     def action_reload(self):
         self.reload(fresh=True)
 
@@ -856,16 +954,21 @@ class TimelessTUI(App):
         self.draw()
 
     def action_shift(self, start: int, end: int):
-        """Move the selected event's start and end by steps: a line of the
-        timeline, or 15 minutes.  A repeating event moves one occurrence."""
+        """Move the selected event's start and end by steps of a timeline
+        line (15 minutes)."""
         occ = self.selected()
         if self.view == "month" or occ is None:
             return
-        step = timedelta(minutes=self.scale if self.timeline and self.fits else 15)
+        step = timedelta(minutes=timeline.SCALE)
+        self.move(occ, start * step, end * step)
+
+    def move(self, occ: Occurrence, start: timedelta, end: timedelta):
+        """Move an occurrence's start and end, and select it.  A repeating
+        event moves just the occurrence."""
         event = self.store.get(occ.event.uid)
         on = occ.recurrence_id if event.rrule else None
         try:
-            moved = edit.shift(event, start * step, end * step, self.clock(), on)
+            moved = edit.shift(event, start, end, self.clock(), on)
         except ValueError as err:
             self.notify(str(err), severity="warning")
             return

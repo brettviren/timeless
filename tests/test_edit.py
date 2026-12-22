@@ -82,3 +82,5 @@ def test_shift_occurrence(now):
     allday = edit.create("y", Changes(start="2026-12-24"), now, TZ)
     with pytest.raises(ValueError):
         edit.shift(allday, timedelta(minutes=15), timedelta(minutes=15), now)
+    edit.shift(allday, timedelta(days=2), timedelta(days=2), now)
+    assert allday.start == datetime(2026, 12, 26) and allday.duration == timedelta(days=1)
