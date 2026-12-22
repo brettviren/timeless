@@ -71,3 +71,24 @@ def test_info_pseudo_tag():
     assert "is:info" not in rules.effective_tags(ev, {})
     attend.mark(ev, status="no")
     assert "is:info" in rules.effective_tags(ev, {})
+
+
+def test_toggle_and_adjust():
+    ev = Event(title="Talk", start=datetime(2027, 1, 5, 14), tz=TZ)
+    one = Occurrence(ev, ev.aware_start)
+    assert not attend.toggle(one).attending and ev.meta["attend"] == "no"
+    assert attend.toggle(one).attending and ev.meta["attend"] == "yes"
+    assert attend.adjust(one, 1).importance == 6 and ev.meta["attend"] == "yes 6"
+    for _ in range(5):
+        attend.adjust(one, 1)
+    assert attend.of(one).importance == 9
+    # a repeating event changes just the occurrence
+    series = weekly()
+    attend.toggle(occ(series, 12))
+    attend.adjust(occ(series, 12), -2)
+    assert series.meta == {"attend.20270112T1400": "no 3"}
+    assert attend.of(occ(series, 19)).attending
+
+
+def test_circled():
+    assert [attend.circled(i) for i in (0, 1, 5, 9)] == ["⓪", "①", "⑤", "⑨"]

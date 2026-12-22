@@ -96,3 +96,17 @@ def test_neighbor_in_known_window(now):
         for forward in (True, False):
             assert query.neighbor(events, occ, forward, known=known) \
                 == query.neighbor(events, occ, forward)
+
+
+def test_days(store, now):
+    fields = form.blank(datetime(2027, 1, 4, 9), all_day=True)
+    assert fields["start"] == "2027-01-04" and fields["duration"] == "1d"
+    ev = form.save(store, None, fields, dict(fields, title="Vacation", duration="2w"),
+                   now, TZ)
+    assert ev.all_day and ev.duration == timedelta(days=14)
+    before = form.values(ev)
+    ev = form.save(store, ev, before, dict(before, duration="2027-01-08"), now, TZ)
+    assert ev.duration == timedelta(days=5)        # Mon to Fri, the last day included
+    timed = form.save(store, None, {}, dict(form.blank(datetime(2027, 1, 4, 9)),
+                                            title="Talk", duration="10:30am"), now, TZ)
+    assert timed.duration == timedelta(minutes=90)

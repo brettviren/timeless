@@ -49,7 +49,7 @@ def test_views_and_navigation(settings):
         await pilot.press("right", "d")                 # Tue, day view
         assert app.view == "day" and app.day == date(2026, 12, 22)
         out = text_of(app)
-        assert "@ Rm 1" in out and "skip for Review" in out and "importance 3" in out
+        assert "@ Rm 1" in out and "skip for Review" in out and "Group meeting ③" in out
         await pilot.press("right_curly_bracket")        # a month on
         assert app.day == date(2027, 1, 22)
         await pilot.press("left_square_bracket", "m")   # a week back, month view
@@ -293,4 +293,41 @@ def test_keymap(settings):
         assert app.screen.focused.cursor_position == 0
         await pilot.press("ctrl+l")
         assert app.screen.focused.cursor_position == 1
+    drive(settings, [], check)
+
+
+def test_days_and_attendance(settings):
+    with Store(settings.database) as store:
+        store.save(Event("Vacation", datetime(2026, 12, 21), TZ, all_day=True,
+                         duration=timedelta(days=12), meta={"attend": "yes 8"}))
+
+    async def check(app, pilot, _):
+        assert "Vacation ⑧" in text_of(app)
+        await pilot.press("right", "d")                 # Tue: Vacation, Group, Review
+        out = text_of(app)
+        assert "day 2/12" in out and "Mon 21 Dec – Fri 01 Jan" in out
+        assert app.selected().event.title == "Vacation"
+        await pilot.press("enter")
+        assert "2026-12-21 – Fri 2027-01-01" in str(app.screen.query_one("#detail").content)
+        await pilot.press("escape", "down")             # Group meeting, weekly, ③
+        await pilot.press("a")
+        group = app.store.resolve("group")
+        assert group.meta == {"attend": "3", "attend.20261222T1400": "no"}
+        assert "Group meeting ③" not in text_of(app)
+        await pilot.press("a", "plus", "equals_sign", "minus")
+        assert app.store.resolve("group").meta["attend.20261222T1400"] == "yes 4"
+        assert "Group meeting ④" in text_of(app)
+        assert app.selected().event.title == "Group meeting"
+        await pilot.press("v")                          # the all-day row of the timeline
+        await pilot.press("up")
+        assert "day 2/12" not in text_of(app) and "▪ Vacation ⑧" in text_of(app)
+        await pilot.press("N")
+        form = app.screen
+        assert form.query_one("#f-start").value == "2026-12-22"
+        form.query_one("#f-title").value = "Conference"
+        form.query_one("#f-duration").value = "2026-12-24"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        conf = app.store.resolve("conference")
+        assert conf.all_day and conf.duration == timedelta(days=3)
     drive(settings, [], check)

@@ -119,6 +119,30 @@ def set_status(event: Event, status: str | None, rid: datetime | None = None):
         event.meta.pop(key, None)
 
 
+def _rid(occ: Occurrence) -> datetime | None:
+    return occ.recurrence_id if occ.event.rrule else None
+
+
+def toggle(occ: Occurrence) -> Attendance:
+    """Flip whether you attend an occurrence (of a repeating event, just
+    that one) and return its new attendance.  The status is kept
+    explicit, so that endpoints send it (e.g. accept in Google)."""
+    set_status(occ.event, "no" if of(occ).attending else "yes", _rid(occ))
+    return of(occ)
+
+
+def adjust(occ: Occurrence, step: int) -> Attendance:
+    """Raise (or with a negative step, lower) an occurrence's importance,
+    within 0-9, and return its new attendance."""
+    mark(occ.event, importance=max(0, min(9, of(occ).importance + step)), rid=_rid(occ))
+    return of(occ)
+
+
+def circled(importance: int) -> str:
+    """An importance as a circled digit: ⓪ to ⑨."""
+    return "⓪" if importance == 0 else chr(ord("①") + importance - 1)
+
+
 def explicit_status(occ: Occurrence) -> str | None:
     """The status markers give an occurrence, None if they leave it to
     the default."""

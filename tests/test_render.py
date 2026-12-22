@@ -45,3 +45,22 @@ def test_user_templates(tmp_path):
     assert {"mine", "inline", "oneline"} <= set(r.names())
     assert r.render("mine", context(ev(), "UTC")) == "T at 19:00"
     assert r.render("inline", context(ev(phone="555"), TZ)) == "555"
+
+
+def test_days_and_weight():
+    from datetime import date, timedelta
+
+    from timeless.model import Occurrence
+    vac = Event(title="Vacation", start=datetime(2027, 1, 4), tz=TZ, all_day=True,
+                duration=timedelta(days=12), meta={"attend": "yes 8"})
+    occ = Occurrence(vac, vac.aware_start)
+    ctx = context(occ, TZ, day=date(2027, 1, 6))
+    assert (ctx["days"], ctx["day_of"], ctx["weight"]) == (12, 3, "⑧")
+    assert ctx["last_day"] == date(2027, 1, 15)
+    assert context(occ, TZ)["day_of"] == 0
+    r = Renderer()
+    assert r.render("tui-day", context(occ, TZ, day=date(2027, 1, 6))).startswith(
+        "day 3/12     Vacation ⑧")
+    assert "Mon 2027-01-04 – Fri 2027-01-15 (12d)" in r.render("detail", ctx)
+    vac.meta["attend"] = "no 8"
+    assert context(occ, TZ)["weight"] == ""

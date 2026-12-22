@@ -11,7 +11,7 @@ from datetime import datetime
 from . import attend, color, edit
 from .model import Event
 from .store import Store
-from .timeparse import format_duration
+from .timeparse import format_duration, parse_duration
 
 FIELDS = [
     ("title", "Title"),
@@ -29,7 +29,7 @@ FIELDS = [
 
 HINTS = {
     "start": "e.g. 2027-01-05 14:00, tue 9am; a date alone is all-day",
-    "duration": "e.g. 45m, 1h30m, 2d",
+    "duration": "e.g. 45m, 1h30m, 3d, 2w; or the end: 5pm, fri, 2027-01-15 (the last day)",
     "tags": "space separated",
     "attend": "yes or no and/or importance 0-9",
     "color": "#rrggbb or a name like teal, tomato; empty for the source's color",
@@ -38,12 +38,13 @@ HINTS = {
 }
 
 
-def blank(start: datetime | None = None) -> dict[str, str]:
-    """Fields of a new event, optionally starting at start."""
+def blank(start: datetime | None = None, all_day: bool = False) -> dict[str, str]:
+    """Fields of a new event, optionally starting at start, all day
+    (lasting days) if all_day."""
     out = {name: "" for name, _ in FIELDS}
-    out["duration"] = "1h"
+    out["duration"] = "1d" if all_day else "1h"
     if start is not None:
-        out["start"] = f"{start:%Y-%m-%d %H:%M}"
+        out["start"] = f"{start:%Y-%m-%d}" if all_day else f"{start:%Y-%m-%d %H:%M}"
     return out
 
 
@@ -71,9 +72,16 @@ def changes(before: dict[str, str], after: dict[str, str]) -> edit.Changes:
     """Changes turning fields before into after (attend is left out)."""
     ch = edit.Changes()
     differs = {k for k in after if after[k].strip() != before.get(k, "").strip()}
-    for name in ("title", "start", "duration", "location", "description"):
+    for name in ("title", "start", "location", "description"):
         if name in differs:
             setattr(ch, name, after[name].strip() if name != "description" else after[name])
+    if "duration" in differs:
+        text = after["duration"].strip()
+        try:
+            parse_duration(text)
+            ch.duration = text
+        except ValueError:  # an end instead
+            ch.end = text
     if "tags" in differs:
         old, new = set(before.get("tags", "").split()), set(after["tags"].split())
         ch.tags, ch.untag = sorted(new - old), sorted(old - new)

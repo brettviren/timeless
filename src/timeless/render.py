@@ -5,7 +5,7 @@ config file, then NAME.j2 in each user template directory, then the
 templates shipped with timeless.
 """
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -31,6 +31,7 @@ class Renderer:
             lstrip_blocks=True,
         )
         self.env.filters["duration"] = format_duration
+        self.env.filters["circled"] = attend.circled
 
     def names(self) -> list[str]:
         return sorted({n.removesuffix(SUFFIX) for n in self.env.list_templates()
@@ -45,7 +46,8 @@ class Renderer:
 
 
 def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
-            skip: attend.Skip | None = None, colors: dict[str, str] | None = None) -> dict:
+            skip: attend.Skip | None = None, colors: dict[str, str] | None = None,
+            day: date | None = None) -> dict:
     """Template variables for an event or one of its occurrences.
 
     Times are shown in zone tz.  ``meta`` is nested (meta.zoom.id) and
@@ -57,7 +59,10 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
     color.for_store), its source's; ``own_color`` says which.
     ``cancelled`` lists the starts (in the event's zone) of cancelled
     occurrences, split into ``cancelled_past`` and ``cancelled_upcoming``
-    at now.
+    at now.  ``weight`` is the importance as a circled digit (①) when
+    you attend, else "".  An all-day occurrence covers ``days`` days
+    (0 for a timed one), ``first_day`` to ``last_day``; given the day
+    being shown, ``day_of`` is its place among them (1 for the first).
     """
     occ = item if isinstance(item, Occurrence) else Occurrence(item, item.aware_start)
     ev = occ.event
@@ -66,6 +71,9 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
     cancelled = sorted(ev.exdates)
     past = [d for d in cancelled if d.replace(tzinfo=ev.zone) < now]
     att = attend.of(occ)
+    days = ev.duration.days if ev.all_day else 0
+    first = occ.recurrence_id.date()
+    last = first + timedelta(days=max(days, 1) - 1)
     return dict(
         uid=ev.uid, short=ev.short, title=ev.title,
         start=occ.start.astimezone(zone), end=occ.end.astimezone(zone),
@@ -77,6 +85,9 @@ def context(item: Event | Occurrence, tz: str, now: datetime | None = None,
         location=ev.location, description=ev.description, tags=sorted(ev.tags),
         origin=ev.origin,
         attend=att.status, importance=att.importance,
+        weight=attend.circled(att.importance) if att.attending else "",
+        days=days, first_day=first, last_day=last,
+        day_of=(day - first).days + 1 if days and day and first <= day <= last else 0,
         skipped=skip is not None, skipped_for=skip.winner.event.title if skip and skip.winner else "",
         color=color.of(ev, colors or {}), own_color=color.own(ev),
         meta=nest(ev.meta), m=dict(ev.meta), event=ev,

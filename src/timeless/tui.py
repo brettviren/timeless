@@ -36,7 +36,10 @@ Views          d day   w week   m month   enter open (event, or day from month)
 Move           ← → (h l) day   [ ] week   { } month   t today
 Select         ↑ ↓ (k j) event in the day (week rows in the month view)
 Timeline       v list or timeline (day and week)   J K scroll an hour
-Events         n new   e edit   E edit this occurrence only   x remove
+Events         n new   N new all-day (one or more days)   e edit   x remove
+               E edit this occurrence only
+Attendance     a attend or not   + = more important   - less important
+               (of one occurrence of a repeating event)
 Reschedule     alt ↑ ↓ the event earlier, later   shift ↑ ↓ its end earlier, later
                by a line of the timeline (15 min in the list); one occurrence
                of a repeating event moves on its own
@@ -54,7 +57,8 @@ In forms       tab shift+tab (↓ ↑ ctrl+n ctrl+p) next, previous field
                ctrl+w alt+backspace delete   ctrl+s save   escape cancel
 
 Colors         each source has one (admin colors), an event may have its own
-Marks          ⓩ Zoom meeting   ▪ all day   italic: you don't attend
+Marks          ⓩ Zoom meeting   ▪ all day   ①-⑨ importance of what you attend
+               italic: you don't attend
                struck through: skipped for a more important meeting
 
 Keys can be changed under [keys] in config.toml by these ids, e.g.
@@ -293,6 +297,11 @@ class EventScreen(Screen):
         Binding("e", "app.edit(False)", "Edit", id="event.edit"),
         Binding("E", "app.edit(True)", "Edit occurrence", id="event.edit-occurrence"),
         Binding("x", "app.remove", "Remove", id="event.remove"),
+        Binding("a", "app.attend", "Attend", id="event.attend"),
+        Binding("plus,equals_sign", "app.importance(1)", "More important", show=False,
+                id="event.more-important"),
+        Binding("minus", "app.importance(-1)", "Less important", show=False,
+                id="event.less-important"),
     ]
     DEFAULT_CSS = """
     EventScreen VerticalScroll { height: 1fr; }
@@ -364,9 +373,15 @@ class TimelessTUI(App):
         Binding("t", "today", "Today", id="calendar.today"),
         Binding("enter", "open", "Open", id="calendar.open"),
         Binding("n", "new", "New", id="calendar.new"),
+        Binding("N", "new(True)", "New all-day", show=False, id="calendar.new-days"),
         Binding("e", "edit(False)", "Edit", id="calendar.edit"),
         Binding("E", "edit(True)", "Edit occ.", show=False, id="calendar.edit-occurrence"),
         Binding("x", "remove", "Remove", show=False, id="calendar.remove"),
+        Binding("a", "attend", "Attend", id="calendar.attend"),
+        Binding("plus,equals_sign", "importance(1)", "More important", show=False,
+                id="calendar.more-important"),
+        Binding("minus", "importance(-1)", "Less important", show=False,
+                id="calendar.less-important"),
         Binding("alt+up", "shift(-1, -1)", "Earlier", show=False, id="calendar.earlier"),
         Binding("alt+down", "shift(1, 1)", "Later", show=False, id="calendar.later"),
         Binding("shift+up", "shift(0, -1)", "End earlier", show=False,
@@ -487,9 +502,11 @@ class TimelessTUI(App):
     def skip_of(self, occ: Occurrence):
         return self.skips.get((occ.event.uid, occ.start))
 
-    def render_occ(self, template: str, occ: Occurrence) -> str:
+    def render_occ(self, template: str, occ: Occurrence, day: date | None = None) -> str:
+        """The occurrence through a template, as shown on day."""
         return self.renderer.render(template, context(occ, self.tz, self.clock(),
-                                                      self.skip_of(occ), self.source_colors))
+                                                      self.skip_of(occ), self.source_colors,
+                                                      day))
 
     # colors
 
@@ -544,10 +561,11 @@ class TimelessTUI(App):
             self.screen.refresh_detail()
 
     def line(self, template: str, occ: Occurrence, selected: bool,
-              swatch: bool = False) -> Text:
-        """A rendering in the occurrence's color, after a swatch if asked
-        (left out of the selection's highlight, to keep its color)."""
-        text = Text(self.render_occ(template, occ),
+             swatch: bool = False, day: date | None = None) -> Text:
+        """A rendering (as shown on day) in the occurrence's color, after a
+        swatch if asked (left out of the selection's highlight, to keep
+        its color)."""
+        text = Text(self.render_occ(template, occ, day),
                     style=Style.parse(_style(self.skip_of(occ)) or "none")
                     + Style(color=self.fg(occ)))
         if selected:
@@ -570,7 +588,7 @@ class TimelessTUI(App):
             return Text("nothing scheduled  (n to add an event)", style="dim")
         lines = []
         for i, occ in enumerate(todays):
-            lines.append(self.line("tui-day", occ, i == self.sel, swatch=True))
+            lines.append(self.line("tui-day", occ, i == self.sel, swatch=True, day=self.day))
             lines.append(Text(""))
         return Group(*lines)
 
@@ -589,7 +607,7 @@ class TimelessTUI(App):
                              overflow="ellipsis", ratio=1)
         cells = []
         for day, occs in zip(self.days, self.occs):
-            lines = [self.line("tui-week", o, day == self.day and i == self.sel)
+            lines = [self.line("tui-week", o, day == self.day and i == self.sel, day=day)
                      for i, o in enumerate(occs)]
             cells.append(Text("\n").join(lines) if lines else Text(""))
         table.add_row(*cells)
@@ -630,8 +648,8 @@ class TimelessTUI(App):
             rows.append(row("", [Text(" ") + self._day_header(d.day, "%a %d") for d in days]))
             rows.append(Text("─" * (gutter + col * len(days)), style="dim"))
         if has_all_day:
-            rows.append(row(Text("all day", style="dim"), [Text(" ") + self._all_day(d, col)
-                                                           for d in days]))
+            rows.append(row(Text("all day", style="dim"),
+                            [Text(" ") + self._all_day(d, selected) for d in days]))
         rows.append(row("", [Text(f" ↑ {d.before} earlier" if d.before else "", style="dim")
                              for d in days]))
         cells = [self._timeline_cells(d, col - 1, template, selected) for d in days]
@@ -644,12 +662,16 @@ class TimelessTUI(App):
                              for d in days]))
         return Text("\n").join(rows)
 
-    def _all_day(self, day: timeline.Day, width: int) -> Text:
+    def _all_day(self, day: timeline.Day, selected: Occurrence | None) -> Text:
+        """The day's all-day occurrences: the selected one or the first,
+        and how many more."""
         if not day.all_day:
             return Text("")
-        first = day.all_day[0]
-        text = Text("▪ " + first.event.title, style=Style.parse(
-            _style(self.skip_of(first)) or "none") + Style(color=self.fg(first)))
+        keys = [query.order(o) for o in day.all_day]
+        chosen = selected is not None and query.order(selected) in keys \
+            and day.day == self.day
+        shown = selected if chosen else day.all_day[0]
+        text = self.line("tui-week", shown, chosen, day=day.day)
         if len(day.all_day) > 1:
             text.append(f" +{len(day.all_day) - 1}", style="dim")
         return text
@@ -709,7 +731,7 @@ class TimelessTUI(App):
                     head.stylize("dim")
                 lines = [head]
                 shown = occs if len(occs) <= per_cell else occs[:per_cell - 1]
-                lines += [self.line("tui-month", o, False) for o in shown]
+                lines += [self.line("tui-month", o, False, day=day) for o in shown]
                 if len(shown) < len(occs):
                     lines.append(Text(f"+{len(occs) - len(shown)} more", style="dim"))
                 lines += [Text("")] * (per_cell + 1 - len(lines))
@@ -851,11 +873,30 @@ class TimelessTUI(App):
             self.store.save(event)
         self.show_saved(self.store.save(moved))
 
-    def action_new(self):
+    def action_new(self, all_day: bool = False):
         hour = self.clock().hour + 1 if self.day == self.clock().date() else 9
         start = datetime.combine(self.day, time(min(hour, 23)))
-        fields = form.blank(start)
-        self.push_screen(FormScreen("new event", fields, self._saver(None, fields)))
+        fields = form.blank(start, all_day)
+        title = "new all-day event" if all_day else "new event"
+        self.push_screen(FormScreen(title, fields, self._saver(None, fields)))
+
+    def _attendance(self, change: Callable[[Occurrence], attend.Attendance]):
+        """Change the selected occurrence's attendance and save its event."""
+        occ = self.selected()
+        if occ is None:
+            self.notify("no event selected", severity="warning")
+            return
+        att = change(occ)
+        self.store.save(occ.event)
+        self.reload(fresh=True)
+        what = "attending" if att.attending else "not attending"
+        self.notify(f"{occ.event.title}: {what}, importance {att.importance}", timeout=2)
+
+    def action_attend(self):
+        self._attendance(attend.toggle)
+
+    def action_importance(self, step: int):
+        self._attendance(lambda occ: attend.adjust(occ, step))
 
     def action_edit(self, occurrence: bool):
         occ = self.selected()

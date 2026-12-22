@@ -344,3 +344,38 @@ def test_colors(store, now, one, remotes):
     store.save(ev)
     run(store, one, now)
     assert "colorId" not in work.by_uid(ev.uid)
+
+
+def test_days_events(store, now, one, remotes):
+    """Events of one or more days go both ways with their attendance."""
+    work = remotes["gwork"]
+    one.endpoints["gwork"]["push"] = "true"
+    vacation = store.save(Event(title="Vacation", start=datetime(2026, 12, 21), tz=TZ,
+                                all_day=True, duration=timedelta(days=12),
+                                meta={"attend": "yes 8"}))
+    holiday = store.save(Event(title="Holiday", start=datetime(2026, 12, 25), tz=TZ,
+                               all_day=True, duration=timedelta(days=1),
+                               meta={"attend": "no"}))
+    meeting = invite(work, "Meeting", "10:00", "11:00")
+    run(store, one, now)
+    item = work.by_uid(vacation.uid)
+    assert item["start"] == {"date": "2026-12-21"} and item["end"] == {"date": "2027-01-02"}
+    assert item["extendedProperties"]["private"]["m:attend"] == "yes 8"
+    assert item.get("transparency", "opaque") == "opaque"       # Google's default
+    assert work.by_uid(holiday.uid)["transparency"] == "transparent"
+    assert my_response(work.items[meeting["id"]]) == "declined"   # on vacation
+
+    # a conference made in Google, shown free (not attending), comes back as days
+    work.remote_add(summary="Conference", transparency="transparent",
+                    start={"date": "2027-01-11"}, end={"date": "2027-01-14"})
+    run(store, one, now)
+    conf = store.resolve("conference")
+    assert conf.all_day and conf.duration == timedelta(days=3)
+    assert conf.start == datetime(2027, 1, 11) and conf.meta["attend"] == "no"
+    # attending it at importance 7 is sent back
+    conf.meta["attend"] = "yes 7"
+    store.save(conf)
+    run(store, one, now)
+    item = next(i for i in work.live() if i["summary"] == "Conference")
+    assert item["transparency"] == "opaque"
+    assert item["extendedProperties"]["private"]["m:attend"] == "yes 7"

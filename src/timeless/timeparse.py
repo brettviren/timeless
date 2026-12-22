@@ -20,7 +20,7 @@ _TIME_RE = re.compile(
 )
 _OFFSET_RE = re.compile(r"^(?P<sign>[+-])(?P<n>\d+)(?P<unit>[dw])$")
 _DURATION_RE = re.compile(
-    r"^(?:(?P<d>\d+)d)?(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m(?:in)?)?$", re.I
+    r"^(?:(?P<w>\d+)w)?(?:(?P<d>\d+)d)?(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m(?:in)?)?$", re.I
 )
 
 
@@ -176,7 +176,7 @@ def parse_when(text: str, now: datetime) -> tuple[datetime, bool]:
 
 
 def parse_duration(text: str) -> timedelta:
-    """Parse '1h', '90m', '1h30m', '2d', 'H:MM' or bare minutes."""
+    """Parse '1h', '90m', '1h30m', '2d', '2w', 'H:MM' or bare minutes."""
     text = text.strip().replace(" ", "")
     if re.match(r"^\d+$", text):
         return timedelta(minutes=int(text))
@@ -187,7 +187,7 @@ def parse_duration(text: str) -> timedelta:
     if not text or not m:
         raise ValueError(f"can not understand duration: {text!r}")
     return timedelta(
-        days=int(m["d"] or 0), hours=int(m["h"] or 0), minutes=int(m["m"] or 0)
+        weeks=int(m["w"] or 0), days=int(m["d"] or 0), hours=int(m["h"] or 0), minutes=int(m["m"] or 0)
     )
 
 

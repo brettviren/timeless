@@ -1,6 +1,6 @@
 {{ title }}
   id:        {{ uid }}
-  when:      {{ start.strftime('%a %Y-%m-%d') }}{% if not all_day %} {{ start.strftime('%H:%M') }}-{{ end.strftime('%H:%M %Z') }}{% endif %} ({{ duration|duration }})
+  when:      {{ start.strftime('%a %Y-%m-%d') }}{% if all_day and days > 1 %} – {{ last_day.strftime('%a %Y-%m-%d') }}{% endif %}{% if not all_day %} {{ start.strftime('%H:%M') }}-{{ end.strftime('%H:%M %Z') }}{% endif %} ({{ duration|duration }})
 {% if event_tz != tz %}
   local:     {{ event_start.strftime('%a %Y-%m-%d %H:%M %Z') }} ({{ event_tz }})
 {% endif %}
@@ -15,7 +15,7 @@
   cancelled: {{ c.strftime('%a %Y-%m-%d %H:%M') }}
 {% endfor %}
 {% if attend != 'yes' or importance != 5 %}
-  attend:    {{ attend }}, importance {{ importance }}
+  attend:    {{ attend }}, importance {{ importance }}{% if weight %} {{ weight }}{% endif %}
 {% endif %}
 {% if skipped_for %}
   conflict:  skipped for {{ skipped_for }}
