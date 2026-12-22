@@ -78,19 +78,24 @@ def read(sched: Scheduling, subject: str | None, text: str = "", elements: str =
 
 
 def read_bounds(sched: Scheduling, text: str) -> str:
-    """Bounds as constraint text, from constraint text or free form (in
-    which times are taken as free unless said otherwise)."""
-    try:
-        return constraint.format_all(constraint.parse_all(text))
-    except ValueError:
-        pass
-    readings = interpret.interpret(text, reading_context(sched, sched.first, state=FREE))
-    found = [e for r in readings for e in r.elements]
-    if not found:
-        raise ValueError(f"can not read bounds {text!r}")
-    zone = next((r.tz for r in readings if r.tz), "")
-    return constraint.format_all([constraint.Element(e.state, e.days, e.times, e.tz or zone)
-                                  for e in found])
+    """Bounds as constraint text, from lines of constraints or of free
+    form (in which times are free unless said otherwise)."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            out.append(constraint.parse(line))
+            continue
+        except ValueError:
+            pass
+        readings = interpret.interpret(line, reading_context(sched, sched.first, state=FREE))
+        found = [e for r in readings for e in r.elements]
+        if not found:
+            raise ValueError(f"can not read bounds {line.strip()!r}")
+        zone = next((r.tz for r in readings if r.tz), "")
+        out += [constraint.Element(e.state, e.days, e.times, e.tz or zone) for e in found]
+    return constraint.format_all(out)
 
 
 # ---- working it out

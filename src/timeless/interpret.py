@@ -487,6 +487,8 @@ def _time(scan, m):
     pre = " ".join((m["pre"] or "").lower().split())
     if not pre and not (m["ap1"] or m["m1"] or m["w1"]):
         return None
+    if pre[-1:].isalpha() and not m.string[m.end("pre"):m.end("pre") + 1].isspace():
+        return None   # "afternoon" is not after noon
     found = _clock(m["h1"], m["m1"], m["ap1"], m["w1"], end=pre in ("before", "until", "till", "til"))
     if found is None:
         return None

@@ -85,3 +85,8 @@ Office hours: Friday 2-4pm free
         None: ["free 2027-01-06 14:00-15:00"],
         "Eve": ["busy 2027-01-05", "free 2027-01-06,2027-01-07 09:00-12:00"],
     }
+
+
+def test_afternoon_is_not_after_noon():
+    assert read("free Thursday afternoon, and after noon on Friday") == {
+        None: ["free 2027-01-07 12:00-17:00", "free 2027-01-08 12:00-24:00"]}
