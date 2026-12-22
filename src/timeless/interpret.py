@@ -41,6 +41,7 @@ from .timeparse import WEEKDAYS, check_tz, parse_date
 
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 FLIP = {"free": "busy", "busy": "free", "maybe": "busy"}
+BUSY = "busy"
 
 DAYPARTS = {
     "morning": (9 * 60, 12 * 60), "early morning": (7 * 60, 9 * 60),
@@ -76,7 +77,8 @@ NOT_NAMES = set(WEEKDAYS) | set(MONTHS) | {
     "tonight", "next", "morning", "afternoon", "evening", "noon", "any", "either", "neither",
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "anytime",
     "nothing", "none", "who", "when", "where", "how", "if", "then", "as", "unfortunately",
-    "otherwise", "however", "though", "although", "actually", "just", "update", "re", "fwd"}
+    "otherwise", "however", "though", "although", "actually", "just", "update", "re", "fwd",
+    "let", "lets", "that's", "it's", "here", "here's", "please", "ok", "okay", "sure", "great"}
 SPEAKER = {"i", "i'm", "i’m", "i'll", "i’ll", "i'd", "i’d", "my", "me", "we", "we're", "our"}
 PRONOUNS = {"he", "she", "they", "his", "her", "their", "he's", "she's", "they're"}
 
@@ -523,7 +525,7 @@ def _daypart(scan, m):
 
 @rule(r"(?:otherwise|(?:at\s+)?(?:any|all)\s+other\s+(?:times?|days?)|(?:the\s+)?rest\s+of\s+(?:the\s+)?"
       r"(?:time|week|days?)|any\s*time(?:\s+else)?|whenever|else(?:where)?|wide\s+open|all\s+the\s+time"
-      r"|always|in\s+general|generally|flexible)(?!\w)")
+      r"|always|in\s+general|generally|flexible|most\s+(?:of\s+the\s+(?:week|time)|days))(?!\w)")
 def _all(scan, m):
     word = m.group(0).lower()
     out = [("all", None)]
@@ -534,7 +536,7 @@ def _all(scan, m):
 
 @rule(r"(?:maybe|possibly|perhaps|if\s+(?:need\s+be|(?:really\s+|absolutely\s+)?(?:needed|necessary|"
       r"must|required|pressed)|there\s+is\s+no\s+other\s+(?:option|choice|time)|i\s+have\s+to)"
-      r"|in\s+a\s+pinch|at\s+a\s+push|tentative(?:ly)?|(?:would|'d|’d)\s+rather\s+not|"
+      r"|in\s+a\s+pinch|at\s+a\s+push|tentative(?:ly)?|(?:would|'d|’d)\s+rather\s+not|(?:rather\s+)?avoid|"
       r"(?:i\s+)?(?:would\s+)?prefer(?:ably)?\s+not|not\s+ideal(?:ly)?|less\s+ideal|"
       r"(?:not\s+)?(?:a\s+)?(?:last|second)\s+(?:resort|choice)|could\s+(?:possibly|probably|maybe)|"
       r"might\s+be\s+able|might(?!\s+not)|not\s+(?:great|preferred))(?!\w)")
@@ -570,6 +572,7 @@ def _free(scan, m):
 class _Segment:
     days: list[str] = field(default_factory=list)
     times: list[tuple[int, int]] | None = None   # [] whole days, None not said
+    last: str = ""                               # the kind added last
 
 
 def _statements(items):
@@ -585,7 +588,8 @@ def _statements(items):
             out.append((value, []))
         elif kind == "state" and said and any(k == "state" for k, _ in current):
             out.append(("", [(kind, value)]))
-        elif kind == "not" and said and i + 1 < len(items) and items[i + 1][0] in ("days", "times"):
+        elif kind == "not" and (said or any(k == "state" for k, _ in current)) \
+                and i + 1 < len(items) and items[i + 1][0] in ("days", "times"):
             out.append(("except", []))
         else:
             current.append((kind, value))
@@ -593,16 +597,18 @@ def _statements(items):
 
 
 def _segments(items) -> list[_Segment]:
-    """Days with their times: a new segment starts where days or times
-    come after a segment has both."""
+    """Days with their times: a new segment starts where, after a segment
+    has both, times come or days follow times ("Mon 2pm and Tue 10am",
+    "Mon 2pm and 4pm": Monday kept, but "2-3 on Tue and Thu")."""
     segs = [_Segment()]
     for kind, value in items:
         if kind not in ("days", "times"):
             continue
         seg = segs[-1]
-        if seg.days and seg.times is not None:
+        if seg.days and seg.times is not None and (kind == "times" or seg.last != kind):
             seg = _Segment()
             segs.append(seg)
+        seg.last = kind
         if kind == "days":
             seg.days += [d for d in value if d not in seg.days]
         else:
@@ -636,6 +642,8 @@ def read_sentence(scan: Scan, text: str, state: str | None) -> tuple[list[Elemen
             own = FLIP[state] if brk == "except" else state
             if negated:
                 own = FLIP[own]
+        elif own is None and negated:   # "not Friday"
+            own = BUSY
         segments = _segments(stmt)
         whole = any(k == "all" for k, _ in stmt)
         if not segments and whole:

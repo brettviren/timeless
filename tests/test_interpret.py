@@ -90,3 +90,15 @@ Office hours: Friday 2-4pm free
 def test_afternoon_is_not_after_noon():
     assert read("free Thursday afternoon, and after noon on Friday") == {
         None: ["free 2027-01-07 12:00-17:00", "free 2027-01-08 12:00-24:00"]}
+
+
+@pytest.mark.parametrize("text, said", [
+    ("Not Friday though.", ["busy 2027-01-08"]),
+    ("I'm around most of the week, just not Wednesday afternoon",
+     ["free all", "busy 2027-01-06 12:00-17:00"]),
+    ("I have a conflict 2-3 on Tuesday and Thursday", ["busy 2027-01-05,2027-01-07 14:00-15:00"]),
+    ("Let's avoid Monday", ["maybe 2027-01-04"]),
+    ("free Monday 2pm and 4pm", ["free 2027-01-04 14:00-15:00", "free 2027-01-04 16:00-17:00"]),
+])
+def test_more(text, said):
+    assert read(text) == {None: said}
