@@ -26,11 +26,12 @@ from textual.geometry import Region
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
 
-from . import attend, color, edit, form, query, sync, term, textedit, timeline
+from . import attend, color, edit, form, meetform, query, schedule, sync, term, textedit, timeline
 from .config import Settings
 from .model import Occurrence
 from .render import Renderer, context
 from .store import Store
+from .timeparse import format_duration
 
 HELP = """\
 Views          d day   w week   m month   enter open (event, or day from month)
@@ -48,6 +49,7 @@ Reschedule     alt ↑ ↓ the event earlier, later   shift ↑ ↓ its end earl
 Sync           c check for remote changes   p pull   u push   s sync
 Mouse          click an event to open it, a day to go to it
                drag an event to another day (list, month) or time (timeline)
+Meet           M find a time to meet: schedulings from what people say
 Other          r reload (changes made elsewhere)   ? help   q quit (escape goes back)
 
 In the event view
@@ -214,8 +216,9 @@ class FieldText(TextArea):
 
 
 class FormScreen(ModalScreen):
-    """Edit the fields of form.FIELDS.  save(fields) returns an error
-    message, or None when saved."""
+    """Edit fields (by default an event's, form.FIELDS: (name, label)
+    pairs, with hints and those of several lines).  save(fields) returns
+    an error message, or None when saved."""
 
     BINDINGS = [
         Binding("ctrl+s", "save", "Save", id="form.save"),
@@ -244,21 +247,26 @@ class FormScreen(ModalScreen):
     FormScreen Button { margin-right: 1; }
     """
 
-    def __init__(self, title: str, fields: dict[str, str], save: Callable[[dict], str | None]):
+    def __init__(self, title: str, fields: dict[str, str], save: Callable[[dict], str | None],
+                 spec: list[tuple[str, str]] | None = None, hints: dict[str, str] | None = None,
+                 multiline: set[str] | frozenset = frozenset({"description"})):
         super().__init__()
         self.title_text, self.fields, self.save = title, fields, save
+        self.spec = spec or form.FIELDS
+        self.hints = form.HINTS if hints is None else hints
+        self.multiline = multiline
 
     def compose(self) -> ComposeResult:
         with VerticalScroll() as box_:
             box_.border_title = self.title_text
-            for name, label in form.FIELDS:
+            for name, label in self.spec:
                 with Horizontal(classes="row"):
                     yield Label(label)
-                    if name == "description":
+                    if name in self.multiline:
                         yield FieldText(self.fields.get(name, ""), id=f"f-{name}")
                     else:
                         yield FieldInput(self.fields.get(name, ""), id=f"f-{name}",
-                                    placeholder=form.HINTS.get(name, ""))
+                                         placeholder=self.hints.get(name, ""))
             yield Label("", id="hint")
             yield Label("", id="error")
             with Horizontal(classes="buttons"):
@@ -267,17 +275,17 @@ class FormScreen(ModalScreen):
 
     def values(self) -> dict[str, str]:
         out = {}
-        for name, _ in form.FIELDS:
+        for name, _ in self.spec:
             widget = self.query_one(f"#f-{name}")
             out[name] = widget.text if isinstance(widget, TextArea) else widget.value
         return out
 
     def on_mount(self):
-        self.query_one("#f-title").focus()
+        self.query_one(f"#f-{self.spec[0][0]}").focus()
 
     def on_descendant_focus(self, event):
         name = (event.widget.id or "").removeprefix("f-")
-        self.query_one("#hint", Label).update(form.HINTS.get(name, ""))
+        self.query_one("#hint", Label).update(self.hints.get(name, ""))
 
     def on_input_submitted(self, _event):
         self.action_save()
@@ -366,6 +374,548 @@ class EventScreen(Screen):
         self.query_one("#around", Static).update(Group(*lines))
 
 
+# ---- finding a time to meet
+
+MEET_HELP = """\
+A scheduling looks for a time to meet between two dates, within its
+bounds.  Each slot shows how many can make it ("3+1/4": three, one maybe,
+of four), green when everyone can, yellow when nobody is busy.  In the
+day view, each person: ✓ free  ~ maybe  ✗ busy  ? unknown.
+
+You take part from your calendar: events you attend make you busy when
+at least as important as the scheduling, else maybe; it follows changes.
+
+Views          d day   w week   m month
+Move           ← → (h l) day   [ ] week   { } month   ↑ ↓ (k j) slot
+Calendar       o your events in the slots, or not
+What they say  n add (paste text, or constraints)   L list, edit, drop
+Scheduling     b change its dates, bounds, length, importance
+Book           enter make an event at the selected slot (month: open the day)
+Back           escape
+"""
+
+SCHEDULINGS_HELP = """\
+Schedulings: finding a time to meet from what people say.
+
+    ↑ ↓ (k j) select   enter open   n new   e edit   x remove   escape back
+"""
+
+GRADES = {"all": "#2e9d4a", "open": "#d8a20a"}   # see schedule.grade
+STATE_STYLES = {schedule.FREE: "bold green", schedule.MAYBE: "yellow",
+                schedule.BUSY: "bold red", None: "dim"}
+
+
+def _scheduling_form(app, title: str, fields: dict[str, str], sched) -> "FormScreen":
+    def save(after):
+        try:
+            meetform.save_scheduling(app.store, sched, after, app.clock())
+        except (ValueError, LookupError) as err:
+            return str(err)
+        return None
+    return FormScreen(title, fields, save, meetform.SCHEDULING_FIELDS, meetform.SCHEDULING_HINTS,
+                      meetform.MULTILINE)
+
+
+class EntryFormScreen(FormScreen):
+    """What someone said: pasted text, read into constraints with ctrl+r
+    (or when saved without constraints)."""
+
+    BINDINGS = [Binding("ctrl+r", "read", "Read text", id="entry.read")]
+
+    def __init__(self, title: str, fields: dict[str, str], save, read):
+        super().__init__(title, fields, save, meetform.ENTRY_FIELDS, meetform.ENTRY_HINTS,
+                         meetform.MULTILINE)
+        self.read = read
+
+    def action_read(self):
+        try:
+            elements, tz, notes = self.read(self.values())
+        except (ValueError, LookupError) as err:
+            self.query_one("#error", Label).update(str(err))
+            return
+        self.query_one("#f-elements", TextArea).load_text(elements)
+        if tz and not self.query_one("#f-tz", Input).value.strip():
+            self.query_one("#f-tz", Input).value = tz
+        self.query_one("#error", Label).update("\n".join(notes))
+
+
+def _entry_form(app, sched, entry, fields) -> EntryFormScreen:
+    yours = app.tz
+
+    def save(after):
+        try:
+            _, notes = meetform.save_entry(app.store, sched, entry, after, app.clock(), yours)
+        except (ValueError, LookupError) as err:
+            return str(err)
+        if notes:
+            app.notify("\n".join(notes), timeout=6)
+        return None
+
+    def read(now):
+        return meetform.read_fields(app.store, sched, now, app.clock(), yours)
+
+    what = f"#{entry.seq} {entry.subject}" if entry else "what someone said"
+    return EntryFormScreen(f"{sched.title}: {what}", fields, save, read)
+
+
+class Picker(Screen):
+    """A list of items, one selected, drawn by line(item, selected)."""
+
+    DEFAULT_CSS = """
+    Picker #heading { padding: 0 1; background: $boost; text-style: bold; }
+    Picker #items { padding: 0 1; }
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.items: list = []
+        self.sel = 0
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(id="heading")
+        with VerticalScroll(can_focus=False):
+            yield Static(id="items")
+        yield Footer()
+
+    def on_screen_resume(self):
+        self.reload()
+
+    def on_mount(self):
+        self.reload()
+
+    def reload(self):
+        self.items = self.load()
+        self.sel = max(0, min(self.sel, len(self.items) - 1))
+        lines = [self.line(item, i == self.sel) for i, item in enumerate(self.items)]
+        self.query_one("#items", Static).update(Group(*lines) if lines else Text(self.empty,
+                                                                                  style="dim"))
+
+    def selected(self):
+        return self.items[self.sel] if 0 <= self.sel < len(self.items) else None
+
+    def action_select(self, n: int):
+        self.sel = max(0, min(self.sel + n, len(self.items) - 1))
+        self.reload()
+
+
+class SchedulingsScreen(Picker):
+    """The schedulings, to open one, add, change or remove them."""
+
+    BINDINGS = [
+        Binding("escape,q", "app.pop_screen", "Back", id="meets.back"),
+        Binding("up,k", "select(-1)", "Previous", show=False, id="meets.previous"),
+        Binding("down,j", "select(1)", "Next", show=False, id="meets.next"),
+        Binding("enter", "open", "Open", id="meets.open"),
+        Binding("n", "new", "New", id="meets.new"),
+        Binding("e", "edit", "Edit", id="meets.edit"),
+        Binding("x", "remove", "Remove", id="meets.remove"),
+        Binding("question_mark", "help", "Help", id="meets.help"),
+    ]
+    empty = "no schedulings yet  (n to start one)"
+
+    def load(self):
+        self.query_one("#heading", Static).update("Finding a time to meet    [dim]? for keys[/]")
+        return self.app.store.schedulings()
+
+    def line(self, sched, selected: bool) -> Text:
+        result = schedule.load(self.app.store, sched, self.app.events())
+        top = schedule.best(result, 1)
+        best = (f"best {top[0].start:%a %d %H:%M} {len(top[0].free)}/{len(result.people)} free"
+                if top else "no time within its bounds")
+        text = Text.assemble((sched.title, "bold"),
+                             f"  {sched.first:%a %Y-%m-%d} – {sched.last:%a %Y-%m-%d}\n",
+                             (f"  {', '.join(result.people) or 'nobody yet'}   {best}\n", "dim"))
+        if selected:
+            text.stylize("reverse", 0, len(text) - 1)
+        return text
+
+    def action_open(self):
+        if self.selected() is not None:
+            self.app.push_screen(MeetScreen(self.selected()))
+
+    def action_new(self):
+        today = self.app.clock().date()
+        fields = meetform.blank_scheduling(today + timedelta(days=1), today + timedelta(days=7),
+                                           self.app.tz)
+
+        def done(saved):
+            if saved:
+                self.reload()
+                self.sel = len(self.items) - 1
+                newest = max(self.items, key=lambda s: s.created)
+                self.sel = self.items.index(newest)
+                self.action_open()
+        self.app.push_screen(_scheduling_form(self.app, "new scheduling", fields, None), done)
+
+    def action_edit(self):
+        sched = self.selected()
+        if sched is not None:
+            self.app.push_screen(_scheduling_form(self.app, f"edit {sched.title!r}",
+                                                  meetform.scheduling_values(sched), sched),
+                                 lambda _: self.reload())
+
+    def action_remove(self):
+        sched = self.selected()
+        if sched is None:
+            return
+
+        def done(choice):
+            if choice:
+                self.app.store.delete_scheduling(sched.uid)
+                self.reload()
+        self.app.push_screen(ChoiceScreen(f"Remove {sched.title!r}?",
+                                          [("remove", "Remove"), ("keep", "Keep")]), done)
+
+    def action_help(self):
+        self.app.push_screen(TextScreen("keys", SCHEDULINGS_HELP))
+
+
+class EntriesScreen(Picker):
+    """What people said in a scheduling, in the order it applies."""
+
+    BINDINGS = [
+        Binding("escape,q", "app.pop_screen", "Back", id="entries.back"),
+        Binding("up,k", "select(-1)", "Previous", show=False, id="entries.previous"),
+        Binding("down,j", "select(1)", "Next", show=False, id="entries.next"),
+        Binding("n", "new", "Add", id="entries.new"),
+        Binding("e,enter", "edit", "Edit", id="entries.edit"),
+        Binding("x", "drop", "Drop", id="entries.drop"),
+    ]
+    empty = "nothing said yet  (n to add what someone wrote)"
+
+    def __init__(self, sched):
+        super().__init__()
+        self.sched = sched
+
+    def load(self):
+        sched = self.sched
+        mine = (f"{sched.me}: from your calendar (busy for importance {sched.importance}+, "
+                f"else maybe)" if sched.me else "you are left out")
+        self.query_one("#heading", Static).update(
+            f"{sched.title}: what people said, later over earlier    [dim]{mine}[/]")
+        return self.app.store.entries(sched.uid)
+
+    def line(self, entry, selected: bool) -> Text:
+        zone = f"  {entry.tz}" if entry.tz else ""
+        written = f"  written {entry.written:%a %Y-%m-%d}" if entry.written else ""
+        text = Text.assemble((f"#{entry.seq} {entry.subject}", "bold"), (zone + written, "dim"))
+        for el in entry.elements.splitlines():
+            state = el.split()[0] if el.split() else None
+            text.append("\n    ")
+            text.append(el, style=STATE_STYLES.get(state, ""))
+        source = " ".join(entry.source.split())
+        if source:
+            text.append(f"\n    “{source[:100]}{'…' if len(source) > 100 else ''}”", style="dim")
+        text.append("\n")
+        if selected:
+            text.stylize("reverse", 0, len(text) - 1)
+        return text
+
+    def action_new(self):
+        fields = meetform.blank_entry(self.app.clock().date())
+        self.app.push_screen(_entry_form(self.app, self.sched, None, fields),
+                             lambda _: self.reload())
+
+    def action_edit(self):
+        entry = self.selected()
+        if entry is not None:
+            self.app.push_screen(_entry_form(self.app, self.sched, entry,
+                                             meetform.entry_values(entry)),
+                                 lambda _: self.reload())
+
+    def action_drop(self):
+        entry = self.selected()
+        if entry is None:
+            return
+
+        def done(choice):
+            if choice:
+                self.app.store.delete_entry(entry.uid)
+                self.reload()
+        self.app.push_screen(ChoiceScreen(f"Drop #{entry.seq} ({entry.subject})?",
+                                          [("drop", "Drop"), ("keep", "Keep")]), done)
+
+
+class MeetScreen(Screen):
+    """A scheduling's day, week or month: who can make each slot."""
+
+    BINDINGS = [
+        Binding("escape,q", "app.pop_screen", "Back", id="meet.back"),
+        Binding("d", "view('day')", "Day", id="meet.day"),
+        Binding("w", "view('week')", "Week", id="meet.week"),
+        Binding("m", "view('month')", "Month", id="meet.month"),
+        Binding("left,h", "move('day', -1)", "-day", show=False, id="meet.previous-day"),
+        Binding("right,l", "move('day', 1)", "+day", show=False, id="meet.next-day"),
+        Binding("left_square_bracket", "move('week', -1)", "-week", show=False,
+                id="meet.previous-week"),
+        Binding("right_square_bracket", "move('week', 1)", "+week", show=False,
+                id="meet.next-week"),
+        Binding("left_curly_bracket", "move('month', -1)", "-month", show=False,
+                id="meet.previous-month"),
+        Binding("right_curly_bracket", "move('month', 1)", "+month", show=False,
+                id="meet.next-month"),
+        Binding("up,k", "slot(-1)", "Earlier", show=False, id="meet.earlier"),
+        Binding("down,j", "slot(1)", "Later", show=False, id="meet.later"),
+        Binding("o", "overlay", "Your events", id="meet.overlay"),
+        Binding("n", "add", "Add", id="meet.add"),
+        Binding("L", "entries", "List", id="meet.entries"),
+        Binding("b", "edit", "Bounds", id="meet.edit"),
+        Binding("enter", "book", "Book", id="meet.book"),
+        Binding("question_mark", "help", "Help", id="meet.help"),
+    ]
+    DEFAULT_CSS = """
+    MeetScreen #heading { padding: 0 1; background: $boost; text-style: bold; }
+    MeetScreen #grid { padding: 0 1; }
+    MeetScreen #slot { height: auto; padding: 0 1; border-top: solid $primary; }
+    """
+
+    def __init__(self, sched):
+        super().__init__()
+        self.sched = sched
+        self.view = "week"
+        self.overlay = False
+        self.day = sched.first
+        self.time: time | None = None    # the selected slot's time of day
+        self.result = None
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(id="heading")
+        with VerticalScroll(can_focus=False):
+            yield Static(id="grid")
+        yield Static(id="slot")
+        yield Footer()
+
+    def on_mount(self):
+        self.reload()
+        days = self.result.days()
+        today = self.app.clock().date()
+        self.day = today if today in days else days[0] if days else self.sched.first
+        self.draw()
+
+    def on_screen_resume(self):
+        self.reload()
+
+    def on_resize(self, _event):
+        if self.result is not None:
+            self.draw()
+
+    def reload(self):
+        """Work the scheduling out again, from the store as it is now."""
+        sched = next((s for s in self.app.store.schedulings() if s.uid == self.sched.uid), None)
+        self.sched = sched or self.sched
+        self.result = schedule.load(self.app.store, self.sched, self.app.events())
+        self.draw()
+
+    # what is shown
+
+    def shown_days(self) -> list[date]:
+        if self.view == "day":
+            return [self.day]
+        return query.week_days(self.day, self.app.settings.week_start)
+
+    def selected_slot(self) -> int | None:
+        times = self.result.times([self.day])
+        if not times:
+            return None
+        if self.time not in times:
+            self.time = min(times, key=lambda t: abs(t.hour * 60 + t.minute - (
+                self.time.hour * 60 + self.time.minute if self.time else 0)))
+        return self.result.at[self.day, self.time]
+
+    def draw(self):
+        if self.result is None:
+            return
+        sched, view = self.sched, self.view
+        people = ", ".join(self.result.people) or "nobody yet"
+        span = {"day": f"{self.day:%A %Y-%m-%d}",
+                "week": f"week of {self.shown_days()[0]:%a %Y-%m-%d}",
+                "month": f"{self.day:%B %Y}"}[view]
+        self.query_one("#heading", Static).update(
+            f"{sched.title}  {span}    [dim]{people}   ? for keys[/]")
+        grid = self.draw_month() if view == "month" else self.draw_slots()
+        self.query_one("#grid", Static).update(grid)
+        self.query_one("#slot", Static).update(self.detail())
+
+    def _cell_style(self, tally) -> Style:
+        hex_ = GRADES.get(schedule.grade(tally))
+        if hex_ is None:
+            return Style(dim=True)
+        shade = color.tint(hex_, self.app.background, 0.35)
+        return Style(color=color.text_on(shade), bgcolor=shade)
+
+    def _mine(self, i: int) -> str:
+        return ", ".join(o.event.title for o in self.result.overlay[i])
+
+    def draw_slots(self):
+        result = self.result
+        days = result.days(self.shown_days())
+        if not days:
+            return Text("no times within the scheduling's bounds here  ([ ] other weeks)",
+                        style="dim")
+        selected = self.selected_slot()
+        width = max(20, self.size.width - 4)
+        gutter = 7
+        if self.view == "day":
+            names = result.people
+            col = max(4, min(10, (width - gutter - (24 if self.overlay else 0))
+                             // max(1, len(names))))
+            head = Text(" " * gutter + "".join(n[:col - 1].ljust(col) for n in names),
+                        style="bold")
+            if self.overlay:
+                head.append("yours", style="bold")
+            lines = [head]
+            for t in result.times(days):
+                i = result.at.get((self.day, t))
+                line = Text(f"{t:%H:%M}  ")
+                if i is None:
+                    lines.append(line)
+                    continue
+                for name in names:
+                    state = result.states[name][i]
+                    line.append(schedule.SYMBOLS[state].ljust(col), style=STATE_STYLES[state])
+                if self.overlay:
+                    line.append(self._mine(i), style="italic")
+                if i == selected:
+                    line.stylize("reverse")
+                lines.append(line)
+            return Text("\n").join(lines)
+        col = max(6, (width - gutter) // len(days))
+        head = Text(" " * gutter)
+        for d in days:
+            style = "bold reverse" if d == self.day else "bold"
+            head.append(f"{d:%a %d}".ljust(col), style=style)
+        lines = [head]
+        for t in result.times(days):
+            line = Text(f"{t:%H:%M}  ")
+            for d in days:
+                i = result.at.get((d, t))
+                if i is None:
+                    line.append(" " * col)
+                    continue
+                tally = result.tally(i)
+                text = schedule.label(tally) + (f" {self._mine(i)}" if self.overlay else "")
+                cell = Text(text[:col - 1].ljust(col - 1), style=self._cell_style(tally))
+                if i == selected:
+                    cell.stylize("reverse")
+                line.append_text(cell)
+                line.append(" ")
+            lines.append(line)
+        return Text("\n").join(lines)
+
+    def draw_month(self):
+        rows = query.month_grid(self.day, self.app.settings.week_start)
+        table = Table(box=box.SQUARE, expand=True, show_lines=True, padding=(0, 1))
+        for day in rows[0]:
+            table.add_column(f"{day:%a}", no_wrap=True, overflow="ellipsis", ratio=1)
+        n = len(self.result.people)
+        have = set(self.result.days())
+        for row in rows:
+            cells = []
+            for day in row:
+                head = Text(f"{day:%d}", style="bold reverse" if day == self.day else "bold")
+                if day.month != self.day.month:
+                    head.stylize("dim")
+                opt = schedule.best_of_day(self.result, day) if day in have else None
+                if opt is None:
+                    cells.append(Text.assemble(head, "\n"))
+                    continue
+                tally = {schedule.FREE: opt.free, schedule.MAYBE: opt.maybe,
+                         schedule.BUSY: opt.busy, None: opt.unknown}
+                best = Text(f"{len(opt.free)}/{n} {opt.start:%H:%M}", style=self._cell_style(tally))
+                cells.append(Text.assemble(head, "\n", best))
+            table.add_row(*cells)
+        return table
+
+    def detail(self) -> Text:
+        """Who can make the selected slot, and the best times overall."""
+        out = Text()
+        i = self.selected_slot() if self.view != "month" else None
+        if i is not None:
+            out.append(f"{self.result.local(i):%a %Y-%m-%d %H:%M}  ", style="bold")
+            tally = self.result.tally(i)
+            for state, what in ((schedule.FREE, "free"), (schedule.MAYBE, "maybe"),
+                                (schedule.BUSY, "busy"), (None, "unknown")):
+                if tally[state]:
+                    out.append(f"{what}: ", style=STATE_STYLES[state])
+                    out.append(", ".join(tally[state]) + "   ")
+            mine = self._mine(i)
+            if mine:
+                out.append(f"yours: {mine}", style="italic")
+            out.append("\n")
+        top = schedule.best(self.result, 3)
+        out.append("best: ", style="bold")
+        out.append("   ".join(f"{o.start:%a %d %H:%M}-{o.end:%H:%M} "
+                              f"{len(o.free)}/{len(self.result.people)}" for o in top)
+                   or "no time within the bounds", style="dim" if not top else "")
+        return out
+
+    # actions
+
+    def action_view(self, view: str):
+        self.view = view
+        self.draw()
+
+    def action_move(self, unit: str, n: int):
+        if unit == "day" and self.view != "month":
+            days = self.result.days()
+            later = [d for d in days if (d > self.day if n > 0 else d < self.day)]
+            if later:
+                self.day = later[0] if n > 0 else later[-1]
+                self.draw()
+                return
+        self.day = query.step(self.day, unit, n)
+        self.draw()
+
+    def action_slot(self, n: int):
+        if self.view == "month":
+            self.action_move("week", n)
+            return
+        times = self.result.times([self.day])
+        if not times:
+            return
+        if self.selected_slot() is None or self.time not in times:
+            return
+        self.time = times[max(0, min(times.index(self.time) + n, len(times) - 1))]
+        self.draw()
+
+    def action_overlay(self):
+        self.overlay = not self.overlay
+        self.draw()
+
+    def action_add(self):
+        fields = meetform.blank_entry(self.app.clock().date())
+        self.app.push_screen(_entry_form(self.app, self.sched, None, fields),
+                             lambda _: self.reload())
+
+    def action_entries(self):
+        self.app.push_screen(EntriesScreen(self.sched))
+
+    def action_edit(self):
+        self.app.push_screen(_scheduling_form(self.app, f"edit {self.sched.title!r}",
+                                              meetform.scheduling_values(self.sched), self.sched),
+                             lambda _: self.reload())
+
+    def action_book(self):
+        """Make an event at the selected slot, as long as the meeting."""
+        if self.view == "month":
+            self.action_view("day")
+            return
+        i = self.selected_slot()
+        if i is None:
+            return
+        fields = form.blank(self.result.local(i).astimezone(self.app.zone).replace(tzinfo=None))
+        fields["title"] = self.sched.title
+        fields["duration"] = format_duration(self.sched.length)
+        self.app.push_screen(FormScreen(f"book {self.sched.title!r}", fields,
+                                        self.app._saver(None, fields)),
+                             lambda _: self.reload())
+
+    def action_help(self):
+        self.app.push_screen(TextScreen("keys", MEET_HELP))
+
+
 # ---- the calendar
 
 
@@ -438,6 +988,7 @@ class TimelessTUI(App):
         Binding("u", "sync(False, True, False)", "Push", show=False, id="sync.push"),
         Binding("s", "sync(True, True, False)", "Sync", id="sync.sync"),
         Binding("r", "reload", "Reload", show=False, id="calendar.reload"),
+        Binding("M", "meet", "Meet", id="calendar.meet"),
         Binding("v", "toggle_layout", "List/Timeline", id="calendar.layout"),
         Binding("J", "scroll_window(1)", "Scroll later", show=False, id="calendar.scroll-later"),
         Binding("K", "scroll_window(-1)", "Scroll earlier", show=False,
@@ -496,7 +1047,7 @@ class TimelessTUI(App):
     def check_action(self, action: str, parameters) -> bool | None:
         """Keep calendar keys from acting behind other screens (but let
         those screens use app actions such as moving the focus)."""
-        if isinstance(self.screen, ModalScreen):
+        if isinstance(self.screen, (ModalScreen, Picker, MeetScreen)):
             return action not in OWN_ACTIONS
         if isinstance(self.screen, EventScreen) and action in self.CALENDAR_ONLY:
             return False
@@ -973,6 +1524,9 @@ class TimelessTUI(App):
     def action_reload(self):
         self.reload(fresh=True)
 
+    def action_meet(self):
+        self.push_screen(SchedulingsScreen())
+
     def action_help(self):
         ids = "\n".join(f"    {ident:28} {keys:24} {what}"
                         for ident, keys, what in key_bindings(self._keymap))
@@ -1130,7 +1684,8 @@ class TimelessTUI(App):
 
 
 OWN_ACTIONS = {b.action.partition("(")[0] for b in TimelessTUI.BINDINGS}
-KEYED = [TimelessTUI, EventScreen, FormScreen, FieldInput, TextScreen, ChoiceScreen]
+KEYED = [TimelessTUI, EventScreen, FormScreen, FieldInput, TextScreen, ChoiceScreen,
+         SchedulingsScreen, MeetScreen, EntriesScreen, EntryFormScreen]
 
 
 def key_bindings(keymap: dict[str, str]) -> list[tuple[str, str, str]]:

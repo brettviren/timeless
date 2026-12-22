@@ -72,6 +72,7 @@ the meetings just before and after it.  From there:
 | `c`              | check: what a sync would change, changing nothing |
 | `p` `u` `s`      | pull, push, sync all endpoints                   |
 | `r`              | reload: read changes made outside the calendar   |
+| `M`              | find a time to meet (see [meet](meet.md))        |
 | `?`              | list the keys                                    |
 | `q`, `escape`    | quit, or go back                                 |
 

@@ -10,6 +10,9 @@ information.
 - Attach metadata: Zoom meeting id, passcode and join URL, Indico event
   URL and password, or any `key=value` you like.
 - Show the next meeting, today's meetings or the week's.
+- Find a time to meet: paste what people write ("Bob is busy Friday 3pm
+  but otherwise available") and see the times that suit most, with your
+  own calendar taken into account.
 - Apply named templates to entries to produce, for example, Zoom join
   links or meeting invitations.
 - Tag events, nest tags in a hierarchy, and write boolean tag rules
@@ -73,6 +76,7 @@ https://zoom.us/j/123456789?pwd=AbC
 | `tag`      | `add`, `remove`, `nest`, `unnest`, `list`, `check` tags   |
 | `import`   | import an Indico event by URL                            |
 | `poll`     | `show` a when2meet poll, `fill` in your availability     |
+| `meet`     | find a time to meet from what people write (pasted mail) |
 | `tui`      | browse day/week/month views, edit and sync interactively |
 | `sync`     | synchronize with configured endpoints                    |
 | `admin`    | rarely used commands: `info`, `templates`, `colors`, `endpoints`, `auth`, `remote`, `reset`, `restore`, `purge`, `dump` |
@@ -122,4 +126,5 @@ redact = "personal"
 - [Google Calendar with a shared or verified client](docs/howtos/google-calendar-verified.md)
 - [Indico](docs/howtos/indico.md)
 - [when2meet polls](docs/howtos/when2meet.md)
+- [Finding a time to meet from what people write](docs/howtos/meet.md)
 - [The interactive calendar](docs/howtos/tui.md)

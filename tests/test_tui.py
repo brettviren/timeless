@@ -496,3 +496,87 @@ def test_remove_dialog(settings):
         await pilot.press("m", "x")
         assert not isinstance(app.screen, ChoiceScreen)  # nothing shows as selected there
     drive(settings, [], check)
+
+
+def test_meet(settings):
+    from timeless.model import Entry, Scheduling
+    from timeless.tui import EntriesScreen, EntryFormScreen, MeetScreen, SchedulingsScreen
+    with Store(settings.database) as store:
+        sched = store.save_scheduling(Scheduling("Kickoff", date(2026, 12, 22),
+                                                 date(2026, 12, 24), TZ))
+        store.save_entry(sched.uid, Entry("Alice", "free 2026-12-22 13:00-16:00"))
+
+    async def check(app, pilot, _):
+        await pilot.press("M")
+        assert isinstance(app.screen, SchedulingsScreen)
+        assert "Kickoff" in text_of(app, "#items") and "me, Alice" in text_of(app, "#items")
+        await pilot.press("enter")
+        assert isinstance(app.screen, MeetScreen)
+        grid = text_of(app, "#grid")
+        assert "Tue 22" in grid and "Wed 23" in grid and "Mon 21" not in grid
+        assert "13:00  2/2" in grid and "09:00  1/2" in grid
+        assert "14:00  1+1/2" in grid                  # the group meeting: you maybe
+        await pilot.press("o")
+        assert "Group meeting" in text_of(app, "#grid")
+        await pilot.press("d")
+        assert app.screen.view == "day"
+        for _ in range(10):                             # 09:00 to 14:00
+            await pilot.press("down")
+        slot = text_of(app, "#slot")
+        assert "Tue 2026-12-22 14:00" in slot and "maybe: me" in slot and "free: Alice" in slot
+
+        # Bob writes; read the text into constraints, then save
+        await pilot.press("n")
+        assert isinstance(app.screen, EntryFormScreen)
+        await pilot.click("#f-subject")
+        await pilot.press(*"Bob")
+        app.screen.query_one("#f-source").load_text("busy Tuesday 2pm EST but otherwise free")
+        await pilot.press("ctrl+r")
+        assert app.screen.query_one("#f-elements").text == \
+            "free all\nbusy 2026-12-22 14:00-15:00"
+        assert app.screen.query_one("#f-tz").value == "America/New_York"
+        await pilot.press("ctrl+s")
+        assert isinstance(app.screen, MeetScreen)
+        assert "busy: Bob" in text_of(app, "#slot")
+
+        # Bob meant Pacific: change the entry's zone afterwards
+        await pilot.press("L")
+        assert isinstance(app.screen, EntriesScreen)
+        assert "#2 Bob" in text_of(app, "#items")
+        await pilot.press("down", "e")
+        tz = app.screen.query_one("#f-tz")
+        tz.value = "America/Los_Angeles"
+        await pilot.press("ctrl+s")
+        assert "America/Los_Angeles" in text_of(app, "#items")
+        await pilot.press("escape")
+        assert isinstance(app.screen, MeetScreen) and "busy: Bob" not in text_of(app, "#slot")
+
+        # book it: your calendar changes, and so do you
+        await pilot.press("up", "up", "enter")          # 13:00
+        assert isinstance(app.screen, FormScreen)
+        assert app.screen.query_one("#f-title").value == "Kickoff"
+        await pilot.press("ctrl+s")
+        assert isinstance(app.screen, MeetScreen)
+        assert "busy: me" in text_of(app, "#slot")
+        await pilot.press("m")
+        assert "22" in text_of(app, "#grid")
+        await pilot.press("escape", "escape")
+        assert not isinstance(app.screen, (MeetScreen, SchedulingsScreen))
+
+    drive(settings, [], check)
+
+
+def test_new_scheduling(settings):
+    from timeless.tui import MeetScreen
+
+    async def check(app, pilot, _):
+        await pilot.press("M", "n")
+        assert isinstance(app.screen, FormScreen)
+        await pilot.press(*"Retreat")
+        app.screen.query_one("#f-bounds").load_text("weekdays 10am-noon")
+        await pilot.press("ctrl+s")
+        assert isinstance(app.screen, MeetScreen)
+        assert app.screen.sched.bounds == "free weekdays 10:00-12:00"
+        assert "10:00  1/1" in text_of(app, "#grid")
+
+    drive(settings, [], check)
