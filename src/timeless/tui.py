@@ -795,7 +795,8 @@ class MeetScreen(Screen):
                     line.append(" " * col)
                     continue
                 tally = result.tally(i)
-                text = schedule.label(tally) + (f" {self._mine(i)}" if self.overlay else "")
+                text = f"{schedule.label(tally)} {schedule.missing(result.attributed(i))}".rstrip() \
+                    + (f" | {self._mine(i)}" if self.overlay and self._mine(i) else "")
                 cell = Text(text[:col - 1].ljust(col - 1), style=self._cell_style(tally))
                 if i == selected:
                     cell.stylize("reverse")
@@ -834,12 +835,9 @@ class MeetScreen(Screen):
         i = self.selected_slot() if self.view != "month" else None
         if i is not None:
             out.append(f"{self.result.local(i):%a %Y-%m-%d %H:%M}  ", style="bold")
-            tally = self.result.tally(i)
-            for state, what in ((schedule.FREE, "free"), (schedule.MAYBE, "maybe"),
-                                (schedule.BUSY, "busy"), (None, "unknown")):
-                if tally[state]:
-                    out.append(f"{what}: ", style=STATE_STYLES[state])
-                    out.append(", ".join(tally[state]) + "   ")
+            for state, names in schedule.grouped(self.result.attributed(i)):
+                out.append(f"{schedule.STATE_NAMES[state]}: ", style=STATE_STYLES[state])
+                out.append(", ".join(names) + "   ")
             mine = self._mine(i)
             if mine:
                 out.append(f"yours: {mine}", style="italic")
@@ -847,7 +845,9 @@ class MeetScreen(Screen):
         top = schedule.best(self.result, 3)
         out.append("best: ", style="bold")
         out.append("   ".join(f"{o.start:%a %d %H:%M}-{o.end:%H:%M} "
-                              f"{len(o.free)}/{len(self.result.people)}" for o in top)
+                              f"{len(o.free)}/{len(self.result.people)}"
+                              + (f" {schedule.missing(o.attributed())}" if o.attributed() else "")
+                              for o in top)
                    or "no time within the bounds", style="dim" if not top else "")
         return out
 

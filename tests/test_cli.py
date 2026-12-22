@@ -147,6 +147,10 @@ def test_meet(tmp_path):
     assert "busy 2027-01-05" in out and "dry run" in out
     out = meet("show", "kick")
     assert "Fri 2027-01-08 09:00-11:00  free: me, Bob, Carol, Dan  unknown: Alice" in out
+    # who misses out on the best times, and why
+    assert "no time suits everyone; of these 5, who misses out:" in out
+    assert "  Alice: unknown in 4" in out and "  me: free in all" in out
+    assert "busy: Bob (#2)" in meet("show", "kick", "-n", "20")
     assert "Eve" not in out   # a dry run saves nothing
 
     # Carol meant Chicago time, not CET: same wall clock, other meaning

@@ -759,10 +759,9 @@ def _describe(app, sched):
 def _option_line(opt, zone):
     start, end = opt.start.astimezone(zone), opt.end.astimezone(zone)
     parts = [f"{start:%a %Y-%m-%d %H:%M}-{end:%H:%M}"]
-    for what, names in (("free", opt.free), ("maybe", opt.maybe), ("busy", opt.busy),
-                        ("unknown", opt.unknown)):
-        if names:
-            parts.append(f"{what}: {', '.join(names)}")
+    attributed = [(p, schedule.FREE, "") for p in opt.free] + opt.attributed()
+    for state, names in schedule.grouped(attributed):
+        parts.append(f"{schedule.STATE_NAMES[state]}: {', '.join(names)}")
     return "  ".join(parts)
 
 
@@ -785,8 +784,15 @@ def meet_show(app, scheduling, count):
             if person == sched.me else many
         click.echo(f"  {person}{f' ({zone})' if zone else ''}: {what}")
     click.secho("best times:", bold=True)
-    for opt in schedule.best(result, count):
+    top = schedule.best(result, count)
+    for opt in top:
         click.echo("  " + _option_line(opt, ZoneInfo(app.tz)))
+    if top and not schedule.unanimous(result):
+        click.secho(f"no time suits everyone; of these {len(top)}, who misses out:", bold=True)
+        for person, counts in schedule.standing(result, top).items():
+            missed = [f"{schedule.STATE_NAMES[st]} in {n}" for st, n in counts.items()
+                      if n and st != schedule.FREE]
+            click.echo(f"  {person}: {', '.join(missed) or 'free in all'}")
 
 
 def _echo_entry(entry, source=True):
@@ -989,7 +995,8 @@ def meet_view(app, scheduling, date, view, overlay):
                 cells.append(" " * col)
                 continue
             tally = result.tally(i)
-            text = schedule.label(tally) + (f" {mine(i)}" if overlay else "")
+            text = f"{schedule.label(tally)} {schedule.missing(result.attributed(i))}".rstrip() \
+                + (f" | {mine(i)}" if overlay and mine(i) else "")
             cells.append(paint(text[:col - 1].ljust(col), schedule.grade(tally)))
         click.echo(f"{t:%H:%M}  " + "".join(cells))
 

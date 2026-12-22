@@ -515,7 +515,8 @@ def test_meet(settings):
         grid = text_of(app, "#grid")
         assert "Tue 22" in grid and "Wed 23" in grid and "Mon 21" not in grid
         assert "13:00  2/2" in grid and "09:00  1/2" in grid
-        assert "14:00  1+1/2" in grid                  # the group meeting: you maybe
+        assert "14:00  1+1/2 ~me" in grid              # the group meeting: you maybe
+        assert "09:00  1/2 ?Alice" in grid
         await pilot.press("o")
         assert "Group meeting" in text_of(app, "#grid")
         await pilot.press("d")
@@ -523,7 +524,8 @@ def test_meet(settings):
         for _ in range(10):                             # 09:00 to 14:00
             await pilot.press("down")
         slot = text_of(app, "#slot")
-        assert "Tue 2026-12-22 14:00" in slot and "maybe: me" in slot and "free: Alice" in slot
+        assert "Tue 2026-12-22 14:00" in slot and "free: Alice" in slot
+        assert "maybe: me (Group meeting ③)" in slot
 
         # Bob writes; read the text into constraints, then save
         await pilot.press("n")
@@ -537,7 +539,7 @@ def test_meet(settings):
         assert app.screen.query_one("#f-tz").value == "America/New_York"
         await pilot.press("ctrl+s")
         assert isinstance(app.screen, MeetScreen)
-        assert "busy: Bob" in text_of(app, "#slot")
+        assert "busy: Bob (#2)" in text_of(app, "#slot")
 
         # Bob meant Pacific: change the entry's zone afterwards
         await pilot.press("L")

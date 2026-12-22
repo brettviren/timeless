@@ -23,7 +23,7 @@ this follows its changes.  Your own entries apply over it.
 """
 
 import bisect
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -109,6 +109,7 @@ class Result:
     states: dict[str, list[str | None]]   # person -> state at each slot
     overlay: list[list[Occurrence]]       # your calendar at each slot
     zones: dict[str, str]                 # person -> their zone
+    why: dict[str, list[str]]             # person -> what set their state at each slot
 
     def __post_init__(self):
         zone = ZoneInfo(self.sched.tz)
@@ -119,6 +120,11 @@ class Result:
 
     def local(self, i: int) -> datetime:
         return self.slots[i].astimezone(ZoneInfo(self.sched.tz))
+
+    def attributed(self, i: int) -> list[tuple[str, str | None, str]]:
+        """Each person's state at slot i and why: "#2" (the entry that
+        said so) or, for you, the events that make you busy or maybe."""
+        return [(p, self.states[p][i], self.why[p][i]) for p in self.people]
 
     def tally(self, i: int) -> dict[str | None, list[str]]:
         """Who is in which state at slot i."""
@@ -188,6 +194,7 @@ def evaluate(sched: Scheduling, subjects: list[Subject], entries: list[Entry],
     zones = {s.name: s.tz for s in subjects if s.tz}
     names = people(sched, subjects, entries)
     states: dict[str, list[str | None]] = {n: [None] * len(slots) for n in names}
+    why: dict[str, list[str]] = {n: [""] * len(slots) for n in names}
     overlay: list[list[Occurrence]] = [[] for _ in slots]
     if slots:
         found = window(events, slots[0], slots[-1] + sched.slot)
@@ -196,17 +203,22 @@ def evaluate(sched: Scheduling, subjects: list[Subject], entries: list[Entry],
             for i in range(lo, bisect.bisect_left(slots, occ.end)):
                 overlay[i].append(occ)
     if sched.me:
-        mine = states[sched.me]
+        mine, reasons = states[sched.me], why[sched.me]
         for i, occs in enumerate(overlay):
-            marks = [attend.of(o) for o in occs]
-            mine[i] = BUSY if any(a.blocks(sched.importance) for a in marks) \
-                else MAYBE if any(a.attending for a in marks) else FREE
+            marks = [(o, attend.of(o)) for o in occs]
+            blocking = [(o, a) for o, a in marks if a.blocks(sched.importance)]
+            attended = [(o, a) for o, a in marks if a.attending]
+            mine[i] = BUSY if blocking else MAYBE if attended else FREE
+            reasons[i] = ", ".join(f"{o.event.title} {attend.circled(a.importance)}"
+                                   for o, a in blocking or attended)
     for entry in sorted(entries, key=lambda e: e.seq):
         tz = entry.tz or zones.get(entry.subject) or sched.tz
         for el in constraint.parse_all(entry.elements):
-            _paint(states[entry.subject], slots, _spans(el, tz, sched), el.state)
+            spans = _spans(el, tz, sched)
+            _paint(states[entry.subject], slots, spans, el.state)
+            _paint(why[entry.subject], slots, spans, f"#{entry.seq}")
     return Result(sched, slots, names, states, overlay,
-                  {n: zones.get(n, "") for n in names})
+                  {n: zones.get(n, "") for n in names}, why)
 
 
 @dataclass
@@ -220,6 +232,17 @@ class Option:
     maybe: list[str]
     busy: list[str]
     unknown: list[str]
+    why: dict[str, list[str]] = field(default_factory=dict)   # see Result.attributed
+
+    def state_of(self, person: str) -> str | None:
+        return FREE if person in self.free else MAYBE if person in self.maybe \
+            else BUSY if person in self.busy else None
+
+    def attributed(self) -> list[tuple[str, str | None, str]]:
+        """Everyone not free, worst first, with why: (person, state, why)."""
+        out = [(p, BUSY, ", ".join(self.why.get(p, ()))) for p in self.busy]
+        out += [(p, None, "") for p in self.unknown]
+        return out + [(p, MAYBE, ", ".join(self.why.get(p, ()))) for p in self.maybe]
 
 
 def options(result: Result) -> list[Option]:
@@ -234,18 +257,26 @@ def options(result: Result) -> list[Option]:
         if slots[i + need - 1] - slots[i] != (need - 1) * sched.slot:
             continue
         groups: dict[str | None, list[str]] = {FREE: [], MAYBE: [], BUSY: [], None: []}
+        why: dict[str, list[str]] = {}
         for person in result.people:
             states = result.states[person][i:i + need]
-            groups[min(states, key=lambda s: ORDER[s])].append(person)
+            worst = min(states, key=lambda s: ORDER[s])
+            groups[worst].append(person)
+            if worst in (BUSY, MAYBE):
+                why[person] = list(dict.fromkeys(
+                    r for st, r in zip(states, result.why[person][i:i + need])
+                    if st == worst and r))
         start = result.local(i)
         prev = out[-1] if out else None
         if prev and prev.end - sched.length == start - sched.slot \
                 and (prev.free, prev.maybe, prev.busy, prev.unknown) \
                 == (groups[FREE], groups[MAYBE], groups[BUSY], groups[None]):
             prev.end = start + sched.length
+            for person, reasons in why.items():
+                prev.why[person] = list(dict.fromkeys(prev.why.get(person, []) + reasons))
         else:
             out.append(Option(start, start + sched.length, groups[FREE], groups[MAYBE],
-                              groups[BUSY], groups[None]))
+                              groups[BUSY], groups[None], why))
     return out
 
 
@@ -256,6 +287,21 @@ def best(result: Result, count: int = 5) -> list[Option]:
     return ranked[:count]
 
 
+def standing(result: Result, opts: list[Option]) -> dict[str, dict[str | None, int]]:
+    """For each person, in how many of opts they are free, maybe, busy
+    or unknown: who would lose out, when no time suits everyone."""
+    out = {p: {FREE: 0, MAYBE: 0, BUSY: 0, None: 0} for p in result.people}
+    for opt in opts:
+        for person in result.people:
+            out[person][opt.state_of(person)] += 1
+    return out
+
+
+def unanimous(result: Result) -> bool:
+    """Whether some time suits everyone."""
+    return any(len(o.free) == len(result.people) for o in options(result))
+
+
 def best_of_day(result: Result, day: date) -> Option | None:
     """The best option starting on day."""
     found = [o for o in options(result) if o.start.date() == day]
@@ -264,6 +310,29 @@ def best_of_day(result: Result, day: date) -> Option | None:
 
 
 SYMBOLS = {FREE: "✓", MAYBE: "~", BUSY: "✗", None: "?"}
+
+
+def missing(attributed, why: bool = False) -> str:
+    """Who is not free, from (person, state, why) triples, like
+    "✗Bob ?Carol ~me" (with why: "✗Bob (#2)")."""
+    order = sorted((a for a in attributed if a[1] != FREE), key=lambda a: ORDER[a[1]])
+    return " ".join(SYMBOLS[state] + person + (f" ({reason})" if why and reason else "")
+                    for person, state, reason in order)
+
+
+STATE_NAMES = {FREE: "free", MAYBE: "maybe", BUSY: "busy", None: "unknown"}
+
+
+def grouped(attributed) -> list[tuple[str | None, list[str]]]:
+    """(state, ["Bob (#2)", ...]) from (person, state, why) triples, free
+    first, the states nobody is in left out."""
+    out = []
+    for state in (FREE, MAYBE, BUSY, None):
+        names = [p + (f" ({why})" if why and state != FREE else "")
+                 for p, st, why in attributed if st == state]
+        if names:
+            out.append((state, names))
+    return out
 
 
 def label(tally: dict[str | None, list[str]]) -> str:

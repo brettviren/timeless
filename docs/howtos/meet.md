@@ -136,6 +136,23 @@ A time is a span the meeting fits in, with the same people free
 throughout.  Times rank by fewest busy, then most free, then fewest
 maybe.
 
+Everyone not free is named with why: the entry that said so (`#2`), or
+for you the events that make you busy or maybe, with their importance:
+
+```
+  Fri 2027-01-08 14:00-15:00  free: Alice, Carol  maybe: me (standup ③)  busy: Bob (#2)
+```
+
+When no time suits everyone, `show` adds who misses out on the best
+times, to judge who wins and who loses:
+
+```
+no time suits everyone; of these 5, who misses out:
+  me: maybe in 1
+  Alice: unknown in 4
+  Bob: busy in 2
+```
+
 `timeless meet view` shows calendars narrowed to the bounds:
 
 ```
@@ -149,15 +166,18 @@ $ timeless meet view kickoff fri -v day    # each person
 $ timeless meet view kickoff -v month      # each day's best
 ```
 
-"3+1/5" is three free and one maybe, of five.  In the day view, ✓ is
+"3+1/5 ✗Bob ?Alice" is three free and one maybe, of five, Bob busy and
+Alice unknown (with `-o`, your events follow a `|`).  In the day view, ✓ is
 free, ~ maybe, ✗ busy and ? unknown.
 
 ## In the interactive calendar
 
 `M` in `timeless tui` lists the schedulings: `enter` opens one, `n`
 starts one, `e` edits and `x` removes it.  A scheduling opens in its
-week: each slot shows how many can make it, green when everyone can,
-yellow when nobody is busy.  `d` `w` `m` change the view, the arrows (or
+week: each slot shows how many can make it and who can't (`✗` busy, `~`
+maybe, `?` unknown), green when everyone can, yellow when nobody is
+busy.  The line below names everyone at the selected slot with why:
+`busy: Bob (#2)`, `maybe: me (standup ③)`.  `d` `w` `m` change the view, the arrows (or
 `h` `j` `k` `l`) move, and the line below says who can make the
 selected slot.
 

@@ -138,3 +138,35 @@ def test_store(tmp_path):
         assert store.schedulings() == []
         with pytest.raises(LookupError):
             store.resolve_scheduling("kick")
+
+
+def test_attribution():
+    sched = kickoff(bounds="free 2027-01-08 14:00-16:00")
+    entries = [entry("Alice", "free all", 1),
+               entry("Bob", "free all\nbusy 2027-01-08 15:00-16:00", 2),
+               entry("Bob", "maybe 2027-01-08 14:00-14:30", 3)]
+    events = [Event("standup", datetime(2027, 1, 8, 14), "America/New_York",
+                    timedelta(minutes=30), meta={"attend": "3"}),
+              Event("review", datetime(2027, 1, 8, 15), "America/New_York", meta={"attend": "8"})]
+    result = schedule.evaluate(sched, [], entries, events)
+    assert result.attributed(at(result, 8, "14:00")) == [
+        ("me", "maybe", "standup ③"), ("Alice", "free", "#1"), ("Bob", "maybe", "#3")]
+    assert result.attributed(at(result, 8, "15:00")) == [
+        ("me", "busy", "review ⑧"), ("Alice", "free", "#1"), ("Bob", "busy", "#2")]
+    assert schedule.missing(result.attributed(at(result, 8, "15:00"))) == "✗me ✗Bob"
+    assert schedule.missing(result.attributed(at(result, 8, "15:00")), why=True) \
+        == "✗me (review ⑧) ✗Bob (#2)"
+    assert schedule.grouped(result.attributed(at(result, 8, "14:00"))) == [
+        ("free", ["Alice"]), ("maybe", ["me (standup ③)", "Bob (#3)"])]
+
+    # an option names who misses it and why, over all its slots
+    opts = schedule.options(result)
+    assert [(o.start.strftime("%H:%M"), o.attributed()) for o in opts] == [
+        ("14:00", [("me", "maybe", "standup ③"), ("Bob", "maybe", "#3")]),
+        ("14:30", [("me", "busy", "review ⑧"), ("Bob", "busy", "#2")]),
+    ]
+    assert not schedule.unanimous(result)
+    assert schedule.standing(result, opts) == {
+        "me": {"free": 0, "maybe": 1, "busy": 1, None: 0},
+        "Alice": {"free": 2, "maybe": 0, "busy": 0, None: 0},
+        "Bob": {"free": 0, "maybe": 1, "busy": 1, None: 0}}
