@@ -59,6 +59,7 @@ In the event view
 In forms       tab shift+tab (↓ ↑ ctrl+n ctrl+p) next, previous field
                ctrl+f ctrl+b alt+f alt+b ctrl+a ctrl+e move, ctrl+d alt+d ctrl+k
                ctrl+w alt+backspace delete   ctrl+s save   escape cancel
+Dialogs        arrows or tab choose a button, enter presses it
 
 Colors         each source has one (admin colors), an event may have its own
 Marks          ⓩ Zoom meeting   ▪ all day   ①-⑨ importance of what you attend
@@ -115,7 +116,12 @@ class TextScreen(ModalScreen):
 class ChoiceScreen(ModalScreen[str | None]):
     """A question with buttons; dismissed with the chosen button's id."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", id="choice.cancel")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", id="choice.cancel"),
+        Binding("right,down", "app.focus_next", "Next choice", show=False, id="choice.next"),
+        Binding("left,up", "app.focus_previous", "Previous choice", show=False,
+                id="choice.previous"),
+    ]
     DEFAULT_CSS = """
     ChoiceScreen { align: center middle; }
     ChoiceScreen > Vertical { width: auto; height: auto; border: round $warning;
@@ -217,6 +223,10 @@ class FormScreen(ModalScreen):
         Binding("tab", "app.focus_next", "Next field", show=False, id="form.next"),
         Binding("shift+tab", "app.focus_previous", "Previous field", show=False,
                 id="form.previous"),
+        Binding("right,down", "app.focus_next", "Next button", show=False,
+                id="form.next-button"),
+        Binding("left,up", "app.focus_previous", "Previous button", show=False,
+                id="form.previous-button"),
     ]
     DEFAULT_CSS = """
     FormScreen { align: center middle; }
@@ -412,7 +422,7 @@ class TimelessTUI(App):
         Binding("N", "new(True)", "New all-day", show=False, id="calendar.new-days"),
         Binding("e", "edit(False)", "Edit", id="calendar.edit"),
         Binding("E", "edit(True)", "Edit occ.", show=False, id="calendar.edit-occurrence"),
-        Binding("x", "remove", "Remove", show=False, id="calendar.remove"),
+        Binding("x", "remove", "Remove", id="calendar.remove"),
         Binding("a", "attend", "Attend", id="calendar.attend"),
         Binding("plus,equals_sign", "importance(1)", "More important", show=False,
                 id="calendar.more-important"),
@@ -667,6 +677,12 @@ class TimelessTUI(App):
             style += " underline"
         return Text(day.strftime(fmt), style=style)
 
+    def list_height(self) -> int:
+        """Lines for the list or month body: the screen less header,
+        heading and footer.  (Not the scroll area's size, which is stale
+        just after the timeline's pinned rows come or go.)"""
+        return self.size.height - 3
+
     def draw_week(self):
         table = Table(box=box.SIMPLE_HEAD, expand=True, padding=(0, 1))
         for day in self.days:
@@ -675,8 +691,8 @@ class TimelessTUI(App):
         columns = [[self.line("tui-week", o, self.marked(day, i, o), day=day)
                     for i, o in enumerate(occs)] for day, occs in zip(self.days, self.drawn)]
         # as tall as the view, so that any of a day's column is the day
-        height = self.query_one(VerticalScroll).size.height or self.size.height - 3
-        tallest = max(height - 3, *(len(c) for c in columns))
+        # the table's top edge, head and its rule, and bottom edge take 4 lines
+        tallest = max(self.list_height() - 4, *(len(c) for c in columns))
         cells = []
         for day, lines in zip(self.days, columns):
             cell = Text("\n").join(lines + [Text("")] * (tallest - len(lines)))
@@ -781,7 +797,7 @@ class TimelessTUI(App):
     def draw_month(self):
         rows = [self.days[i:i + 7] for i in range(0, len(self.days), 7)]
         # borders and heading take 3 lines, each row its lines plus a rule
-        height = self.query_one(VerticalScroll).size.height or self.size.height - 3
+        height = self.list_height()
         per_cell = max(1, (height - 3) // len(rows) - 2)
         table = Table(box=box.SQUARE, expand=True, show_lines=True, padding=(0, 1))
         for day in rows[0]:
@@ -1051,12 +1067,18 @@ class TimelessTUI(App):
         self.push_screen(FormScreen(title, fields, save))
 
     def action_remove(self):
+        """Remove the selected event (in the day, week or event view, where
+        it shows), asking first; for a repeating one, this occurrence
+        by default or the whole series."""
+        if self.view == "month" and not isinstance(self.screen, EventScreen):
+            self.notify("open a day or week to remove its events", severity="warning")
+            return
         occ = self.selected()
         if occ is None:
             self.notify("no event selected", severity="warning")
             return
         event = occ.event
-        choices = [("series", "Whole series"), ("one", "This occurrence")] if event.rrule \
+        choices = [("one", "This occurrence"), ("series", "Whole series")] if event.rrule \
             else [("series", "Remove")]
         choices.append(("keep", "Keep"))
 

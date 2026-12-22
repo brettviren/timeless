@@ -11,7 +11,7 @@ from timeless.model import Event  # noqa: E402
 from timeless.store import Store  # noqa: E402
 from textual.containers import VerticalScroll  # noqa: E402
 
-from timeless.tui import EventScreen, FormScreen, TextScreen, TimelessTUI  # noqa: E402
+from timeless.tui import ChoiceScreen, EventScreen, FormScreen, TextScreen, TimelessTUI  # noqa: E402
 
 TZ = "America/New_York"
 NOW = datetime(2026, 12, 21, 9, 0, tzinfo=ZoneInfo(TZ))
@@ -360,6 +360,10 @@ def test_form_keys(settings):
         assert text.text == "ne three"
         await pilot.press("tab")
         assert form.focused.id == "save"
+        await pilot.press("right")                      # arrows between the buttons
+        assert form.focused.id == "cancel"
+        await pilot.press("left")
+        assert form.focused.id == "save"
     drive(settings, [], check)
 
 
@@ -438,4 +442,57 @@ def test_days_and_attendance(settings):
         await pilot.pause()
         conf = app.store.resolve("conference")
         assert conf.all_day and conf.duration == timedelta(days=3)
+    drive(settings, [], check)
+
+
+def test_scroll_bar_only_on_overflow(settings):
+    """Nothing scrolls when everything fits, also after switching layouts."""
+    with Store(settings.database) as store:
+        store.save(Event("Late", datetime(2026, 12, 22, 22), TZ))   # timeline 14:00-24:00
+
+    for height in (24, 31, 40, 47):
+        async def check(app, pilot, _):
+            scroll = app.query_one(VerticalScroll)
+
+            async def fits(what):
+                await pilot.pause()
+                assert not scroll.show_vertical_scrollbar, (height, what)
+
+            await fits("week list")
+            await pilot.press("v", "v", "down")
+            await fits("week list after the timeline")
+            await pilot.press("m")
+            await fits("month")
+            await pilot.press("right", "d", "down")      # Tue: 14:00 on
+            await fits("day list")
+            await pilot.press("v")
+            if height >= 44:      # 40 lines of timeline and the pinned all-day row
+                await fits("day timeline")
+            else:
+                assert scroll.show_vertical_scrollbar
+            await pilot.press("v", "up")
+            await fits("day list after the timeline")
+        drive(settings, [], check, size=(140, height))
+
+
+def test_remove_dialog(settings):
+    async def check(app, pilot, _):
+        await pilot.press("right", "x")                 # Group meeting repeats
+        buttons = [b.id for b in app.screen.query("Button")]
+        assert buttons == ["one", "series", "keep"] and app.screen.focused.id == "one"
+        await pilot.press("right")
+        assert app.screen.focused.id == "series"
+        await pilot.press("down")
+        assert app.screen.focused.id == "keep"
+        await pilot.press("left", "up")
+        assert app.screen.focused.id == "one"
+        await pilot.press("escape", "x", "enter")       # the default: this occurrence
+        await pilot.pause()
+        group = app.store.resolve("group")
+        assert datetime(2026, 12, 22, 14) in group.exdates and not group.deleted
+        await pilot.press("d", "x", "enter")            # day view: Review alone, removed
+        await pilot.pause()
+        assert "Review" not in [e.title for e in app.store.events()]
+        await pilot.press("m", "x")
+        assert not isinstance(app.screen, ChoiceScreen)  # nothing shows as selected there
     drive(settings, [], check)
