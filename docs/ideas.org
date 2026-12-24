@@ -1,0 +1,19 @@
+#+title: Ideas for more timeless
+
+- [X] Current date/time in TUI corner
+
+- [ ] Persistent daemon with desktop and email notification.  Flash tui at 10 and 5 minutes before and when inside an "attended" meeting, show some indication like red background or sometime a bit more subtle.
+
+- [ ] Incorporate titome / time-to-meet as simple info displays
+
+- [X] A personal when2meet that allows the user to enter free formed statements that are interpreted into constraints.  "Alice is free from 2-4pm on Saturday" and "Bob is free at 3pm each weekend day".
+
+- [ ] Web UI
+
+- [ ] GUI
+
+- [ ] Emacs UI  
+
+- [ ] What useful hooks into meetkit?  command on an event launches a meeting?
+
+- [ ] Analysis of atuin/arbtt recorded as time in timeless.  hooks into scatterbrain?  A step too far?  probably.
