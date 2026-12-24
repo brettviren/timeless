@@ -97,6 +97,12 @@ timeless completions -s zsh -o ~/.zfunc/_timeless
 For zsh, put `fpath+=~/.zfunc` before `compinit` in `~/.zshrc`.  An
 existing file is only overwritten with `-f/--force`.
 
+Besides commands and options, this completes events (by id, or a title of
+one word), dates of a repeating event's occurrences, tags and the terms
+of tag rules, metadata keys, templates, endpoints, schedulings with their
+people and entries, time zones and colors.  They are looked up in the
+config file and database at each TAB, without changing either.
+
 ## Configuration
 
 `timeless` reads `~/.config/timeless/config.toml` if it exists.  You can

@@ -10,6 +10,14 @@ from zoneinfo import ZoneInfo
 import click
 
 from . import attend, color, edit, query, rules, schedule, sync, term, when2meet
+from .completers import (
+    complete_authorizable, complete_color, complete_endpoint, complete_entry, complete_event,
+    complete_event_meta, complete_event_tag, complete_held_endpoint, complete_indico,
+    complete_meta, complete_nested, complete_nested_parent, complete_occurrence,
+    complete_parent, complete_person, complete_poll, complete_poll_name, complete_remote,
+    complete_removed, complete_rule, complete_sched_day, complete_scheduling, complete_series,
+    complete_series_end, complete_tag, complete_target, complete_template, complete_tz,
+    complete_weekdays)
 from .completions import add_completions
 from .endpoints import indico
 from .config import Settings, load_settings
@@ -102,7 +110,8 @@ pass_app = click.make_pass_decorator(App)
 @click.option("-c", "--config", type=click.Path(dir_okay=False),
               help="Config file [default: ~/.config/timeless/config.toml].")
 @click.option("--db", type=click.Path(dir_okay=False), help="The sqlite3 database file.")
-@click.option("--tz", help="Time zone for input and display (IANA name).")
+@click.option("--tz", shell_complete=complete_tz,
+              help="Time zone for input and display (IANA name).")
 @click.option("--color", "color_", type=click.Choice(["auto", "always", "never"]),
               help="Color event listings [default: auto, when output is a terminal].")
 @click.option("--now", hidden=True, help="Pretend it is this date/time (for testing).")
@@ -139,31 +148,33 @@ def event_options(changing: bool):
             click.option("-e", "--end", help="End date/time (instead of --duration)."),
             click.option("--all-day/--timed", default=None,
                          help="All-day event [default: when START has no time]."),
-            click.option("--tz", "zone", help="The event's own time zone."),
+            click.option("--tz", "zone", shell_complete=complete_tz,
+                         help="The event's own time zone."),
             click.option("-r", "--repeat",
                          type=click.Choice(["daily", "weekly", "weekdays", "monthly",
                                             "yearly", "none"], case_sensitive=False),
                          help="Repeat the event."),
             click.option("--every", "interval", type=int,
                          help="Repeat every N days/weeks/... (with --repeat)."),
-            click.option("--days", "byday",
+            click.option("--days", "byday", shell_complete=complete_weekdays,
                          help="Weekdays to repeat on, e.g. mo,th (with --repeat)."),
             click.option("--count", type=int, help="Stop after N occurrences."),
             click.option("--until", help="Stop repeating after this date."),
             click.option("--rrule", help="A raw RFC 5545 RRULE (expert)."),
             click.option("-l", "--location", help="Where it happens."),
             click.option("--description", help="Free text notes."),
-            click.option("-T", "--tag", "tags", multiple=True,
+            click.option("-T", "--tag", "tags", multiple=True, shell_complete=complete_tag,
                          help="Add a tag (repeatable)."),
             click.option("-z", "--zoom", help="Zoom meeting id or join URL."),
             click.option("-p", "--passcode", help="Zoom passcode."),
             click.option("-u", "--url", help="URL of an agenda or meeting page."),
             click.option("-i", "--indico", help="Indico event URL."),
             click.option("--indico-password", help="Password protecting the Indico event."),
-            click.option("--color", "color_", metavar="COLOR",
+            click.option("--color", "color_", metavar="COLOR", shell_complete=complete_color,
                          help="Color as #rrggbb or a name"
                               + (' ("" for the source\'s color)' if changing else "") + "."),
             click.option("-m", "--meta", multiple=True, metavar="KEY=VALUE",
+                         shell_complete=complete_meta,
                          help="Set any metadata (repeatable)."),
         ]
         if changing:
@@ -171,8 +182,10 @@ def event_options(changing: bool):
                 click.option("-t", "--title", help="New title."),
                 click.option("-s", "--start", help="New start date/time."),
                 click.option("--unset", multiple=True, metavar="KEY",
+                             shell_complete=complete_event_meta,
                              help="Remove metadata KEY (and KEY.*) (repeatable)."),
                 click.option("--untag", multiple=True, metavar="TAG",
+                             shell_complete=complete_event_tag,
                              help="Remove a tag (repeatable)."),
             ]
         for opt in reversed(opts):
@@ -213,8 +226,8 @@ def add(app, title, start, **opts):
 
 
 @cli.command(no_args_is_help=True)
-@click.argument("event")
-@click.option("--on", "on", metavar="WHEN",
+@click.argument("event", shell_complete=complete_event)
+@click.option("--on", "on", metavar="WHEN", shell_complete=complete_occurrence,
               help="Change only the occurrence of a repeating event on this date.")
 @event_options(changing=True)
 @pass_app
@@ -246,9 +259,9 @@ def change(app, event, on, **opts):
 
 
 @cli.command(no_args_is_help=True)
-@click.argument("event")
-@click.argument("when", nargs=-1)
-@click.option("-f", "--from", "from_", metavar="WHEN",
+@click.argument("event", shell_complete=complete_series)
+@click.argument("when", nargs=-1, shell_complete=complete_occurrence)
+@click.option("-f", "--from", "from_", metavar="WHEN", shell_complete=complete_series_end,
               help="End the series: cancel this and all later occurrences.")
 @click.option("--undo", is_flag=True, help="Restore the given cancelled occurrences.")
 @pass_app
@@ -277,7 +290,7 @@ def cancel(app, event, when, from_, undo):
 
 
 @cli.command(no_args_is_help=True)
-@click.argument("events", nargs=-1, required=True)
+@click.argument("events", nargs=-1, required=True, shell_complete=complete_event)
 @pass_app
 def remove(app, events):
     """Remove EVENTS entirely (all occurrences).
@@ -294,12 +307,13 @@ def remove(app, events):
 
 
 @cli.command("attend", no_args_is_help=True)
-@click.argument("event")
+@click.argument("event", shell_complete=complete_event)
 @click.argument("status", required=False,
                 type=click.Choice(attend.STATUSES, case_sensitive=False))
 @click.option("-i", "--importance", type=click.IntRange(0, 9),
               help=f"How much it matters, 0-9 [default: {attend.DEFAULT_IMPORTANCE}].")
 @click.option("--on", "on", multiple=True, metavar="WHEN",
+              shell_complete=complete_occurrence,
               help="Only the occurrence of a repeating event on this date (repeatable).")
 @click.option("--clear", is_flag=True,
               help="Forget the marker (with --on, the occurrence's override; "
@@ -342,8 +356,9 @@ def attend_cmd(app, event, status, importance, on, clear):
 
 
 @cli.group(cls=Group, context_settings=CONTEXT)
-@click.option("-t", "--template", help="Format entries with this template.")
-@click.option("-w", "--where", metavar="RULE",
+@click.option("-t", "--template", shell_complete=complete_template,
+              help="Format entries with this template.")
+@click.option("-w", "--where", metavar="RULE", shell_complete=complete_rule,
               help='Only events matching a tag rule, e.g. "work and not travel".')
 @click.pass_context
 def show(ctx, template, where):
@@ -412,7 +427,7 @@ def show_week(app, date):
 
 
 @show.command("event", no_args_is_help=True)
-@click.argument("events", nargs=-1, required=True)
+@click.argument("events", nargs=-1, required=True, shell_complete=complete_event)
 @pass_app
 def show_event(app, events):
     """Full details of EVENTS, showing the next occurrence of each."""
@@ -436,11 +451,12 @@ def show_list(app):
 
 
 @cli.command(no_args_is_help=True)
-@click.argument("template")
-@click.argument("targets", nargs=-1)
+@click.argument("template", shell_complete=complete_template)
+@click.argument("targets", nargs=-1, shell_complete=complete_target)
 @click.option("-n", "--count", default=1, show_default=True,
               help="How many upcoming meetings for the target 'next'.")
-@click.option("-w", "--where", metavar="RULE", help="Only events matching a tag rule.")
+@click.option("-w", "--where", metavar="RULE", shell_complete=complete_rule,
+              help="Only events matching a tag rule.")
 @pass_app
 def render(app, template, targets, count, where):
     """Apply a named TEMPLATE to meetings.
@@ -478,8 +494,8 @@ def tag():
 
 
 @tag.command("add", no_args_is_help=True)
-@click.argument("event")
-@click.argument("tags", nargs=-1, required=True)
+@click.argument("event", shell_complete=complete_event)
+@click.argument("tags", nargs=-1, required=True, shell_complete=complete_tag)
 @pass_app
 def tag_add(app, event, tags):
     """Add TAGS to EVENT."""
@@ -490,8 +506,8 @@ def tag_add(app, event, tags):
 
 
 @tag.command("remove", no_args_is_help=True)
-@click.argument("event")
-@click.argument("tags", nargs=-1, required=True)
+@click.argument("event", shell_complete=complete_event)
+@click.argument("tags", nargs=-1, required=True, shell_complete=complete_event_tag)
 @pass_app
 def tag_remove(app, event, tags):
     """Remove TAGS from EVENT."""
@@ -502,8 +518,8 @@ def tag_remove(app, event, tags):
 
 
 @tag.command("nest", no_args_is_help=True)
-@click.argument("child")
-@click.argument("parents", nargs=-1, required=True)
+@click.argument("child", shell_complete=complete_tag)
+@click.argument("parents", nargs=-1, required=True, shell_complete=complete_parent)
 @pass_app
 def tag_nest(app, child, parents):
     """Tag the tag CHILD with PARENTS."""
@@ -512,8 +528,8 @@ def tag_nest(app, child, parents):
 
 
 @tag.command("unnest", no_args_is_help=True)
-@click.argument("child")
-@click.argument("parents", nargs=-1, required=True)
+@click.argument("child", shell_complete=complete_nested)
+@click.argument("parents", nargs=-1, required=True, shell_complete=complete_nested_parent)
 @pass_app
 def tag_unnest(app, child, parents):
     """Remove PARENTS from the tag CHILD."""
@@ -530,7 +546,7 @@ def tag_list(app):
 
 
 @tag.command("check", no_args_is_help=True)
-@click.argument("rule")
+@click.argument("rule", shell_complete=complete_rule)
 @pass_app
 def tag_check(app, rule):
     """List the events matching a tag RULE.
@@ -548,8 +564,9 @@ def tag_check(app, rule):
 
 
 @cli.command("import", no_args_is_help=True)
-@click.argument("urls", nargs=-1, required=True)
-@click.option("-T", "--tag", "tags", multiple=True, help="Tag imported events (repeatable).")
+@click.argument("urls", nargs=-1, required=True, shell_complete=complete_indico)
+@click.option("-T", "--tag", "tags", multiple=True, shell_complete=complete_tag,
+              help="Tag imported events (repeatable).")
 @pass_app
 def import_cmd(app, urls, tags):
     """Import events from URLS (Indico event pages).
@@ -575,7 +592,7 @@ def poll():
 
 
 @poll.command("show", no_args_is_help=True)
-@click.argument("url")
+@click.argument("url", shell_complete=complete_poll)
 @click.option("-n", "--count", default=5, show_default=True, help="How many best times.")
 @pass_app
 def poll_show(app, url, count):
@@ -591,10 +608,12 @@ def poll_show(app, url, count):
 
 
 @poll.command("fill", no_args_is_help=True)
-@click.argument("url")
-@click.option("--name", required=True, help="Your name in the poll.")
+@click.argument("url", shell_complete=complete_poll)
+@click.option("--name", required=True, shell_complete=complete_poll_name,
+              help="Your name in the poll.")
 @click.option("--password", default="", help="Your poll password, if any.")
 @click.option("--busy", default="true", show_default=True, metavar="RULE",
+              shell_complete=complete_rule,
               help='Tag rule of events that make you unavailable, e.g. "not is:all-day".')
 @click.option("-s", "--skip-below", type=click.IntRange(0, 9), default=0, show_default=True,
               help="Count as free during meetings of importance below this.")
@@ -661,14 +680,16 @@ def _read_text(text):
 
 def _sched_options(func):
     for opt in reversed([
-        click.option("--tz", "zone", help="Time zone of the bounds and display."),
+        click.option("--tz", "zone", shell_complete=complete_tz,
+                     help="Time zone of the bounds and display."),
         click.option("-l", "--length", help="Meeting length, like 1h or 45m [default: 1h]."),
         click.option("--slot", help="Granularity, like 30m or 15m [default: 30m]."),
         click.option("-i", "--importance", type=click.IntRange(0, 9),
                      help="Your calendar's events this important or more make you busy "
                           "[default: 5]."),
-        click.option("--me", help='Your name among the people [default: "me"]; "" to leave '
-                                  'yourself out.'),
+        click.option("--me", shell_complete=complete_person,
+                     help='Your name among the people [default: "me"]; "" to leave '
+                          'yourself out.'),
         click.option("-b", "--bounds", multiple=True,
                      help='When the meeting may be, as constraints or text like "weekdays '
                           '9am-5pm" (repeatable) [default: weekdays 09:00-17:00].'),
@@ -713,7 +734,7 @@ def meet_new(app, title, first, last, **opts):
 
 
 @meet.command("change", no_args_is_help=True)
-@click.argument("scheduling")
+@click.argument("scheduling", shell_complete=complete_scheduling)
 @click.option("-t", "--title", help="New title.")
 @click.option("--from", "first", help="New first day.")
 @click.option("--to", "last", help="New last day.")
@@ -731,7 +752,7 @@ def meet_change(app, scheduling, title, first, last, **opts):
 
 
 @meet.command("remove", no_args_is_help=True)
-@click.argument("scheduling")
+@click.argument("scheduling", shell_complete=complete_scheduling)
 @pass_app
 def meet_remove(app, scheduling):
     """Remove a scheduling."""
@@ -772,7 +793,7 @@ def _option_line(opt, zone):
 
 
 @meet.command("show", no_args_is_help=True)
-@click.argument("scheduling")
+@click.argument("scheduling", shell_complete=complete_scheduling)
 @click.option("-n", "--count", default=5, show_default=True, help="How many best times.")
 @pass_app
 def meet_show(app, scheduling, count):
@@ -815,12 +836,14 @@ def _echo_entry(entry, source=True):
 
 
 @meet.command("add", no_args_is_help=True)
-@click.argument("scheduling")
+@click.argument("scheduling", shell_complete=complete_scheduling)
 @click.argument("text", nargs=-1)
-@click.option("-w", "--who", help="Who it is from or about (unless the text names them).")
+@click.option("-w", "--who", shell_complete=complete_person,
+              help="Who it is from or about (unless the text names them).")
 @click.option("-e", "--element", "elements", multiple=True,
               help="A constraint instead of text, like \"busy fri 15:00-16:00\" (repeatable).")
-@click.option("--tz", "zone", help="The time zone the times are in [default: the person's].")
+@click.option("--tz", "zone", shell_complete=complete_tz,
+              help="The time zone the times are in [default: the person's].")
 @click.option("--written", help="When the text was written (for \"tomorrow\") [default: today].")
 @click.option("-n", "--dry-run", is_flag=True, help="Show the reading without saving it.")
 @pass_app
@@ -852,8 +875,9 @@ def meet_add(app, scheduling, text, who, elements, zone, written, dry_run):
 
 
 @meet.command("entries", no_args_is_help=True)
-@click.argument("scheduling")
-@click.option("-w", "--who", help="Only those about this person.")
+@click.argument("scheduling", shell_complete=complete_scheduling)
+@click.option("-w", "--who", shell_complete=complete_person,
+              help="Only those about this person.")
 @pass_app
 def meet_entries(app, scheduling, who):
     """List what people said, in the order it applies (later wins)."""
@@ -864,10 +888,12 @@ def meet_entries(app, scheduling, who):
 
 
 @meet.command("edit", no_args_is_help=True)
-@click.argument("scheduling")
-@click.argument("entry")
-@click.option("-w", "--who", help="Who it is about.")
-@click.option("--tz", "zone", help='The time zone of its times ("" for the person\'s).')
+@click.argument("scheduling", shell_complete=complete_scheduling)
+@click.argument("entry", shell_complete=complete_entry)
+@click.option("-w", "--who", shell_complete=complete_person,
+              help="Who it is about.")
+@click.option("--tz", "zone", shell_complete=complete_tz,
+              help='The time zone of its times ("" for the person\'s).')
 @click.option("-e", "--element", "elements", multiple=True,
               help="Replace its constraints (repeatable).")
 @click.option("--text", help="Replace its text and read it again.")
@@ -893,8 +919,8 @@ def meet_edit(app, scheduling, entry, who, zone, elements, text, written, reread
 
 
 @meet.command("drop", no_args_is_help=True)
-@click.argument("scheduling")
-@click.argument("entries", nargs=-1, required=True)
+@click.argument("scheduling", shell_complete=complete_scheduling)
+@click.argument("entries", nargs=-1, required=True, shell_complete=complete_entry)
 @pass_app
 def meet_drop(app, scheduling, entries):
     """Drop ENTRIES (#numbers or ids) of SCHEDULING."""
@@ -906,9 +932,10 @@ def meet_drop(app, scheduling, entries):
 
 
 @meet.command("who", no_args_is_help=True)
-@click.argument("scheduling")
-@click.argument("name")
-@click.option("--tz", "zone", help='The time zone of what they say ("" for the scheduling\'s).')
+@click.argument("scheduling", shell_complete=complete_scheduling)
+@click.argument("name", shell_complete=complete_person)
+@click.option("--tz", "zone", shell_complete=complete_tz,
+              help='The time zone of what they say ("" for the scheduling\'s).')
 @click.option("--rename", help="Call them this instead.")
 @pass_app
 def meet_who(app, scheduling, name, zone, rename):
@@ -929,8 +956,8 @@ def meet_who(app, scheduling, name, zone, rename):
 
 
 @meet.command("view", no_args_is_help=True)
-@click.argument("scheduling")
-@click.argument("date", required=False)
+@click.argument("scheduling", shell_complete=complete_scheduling)
+@click.argument("date", required=False, shell_complete=complete_sched_day)
 @click.option("-v", "--view", type=click.Choice(query.UNITS), default="week", show_default=True)
 @click.option("-o", "--overlay", is_flag=True, help="Show your calendar's events too.")
 @pass_app
@@ -1038,7 +1065,7 @@ def tui(app, date, view):
 
 
 @cli.command("sync")
-@click.argument("endpoints", nargs=-1)
+@click.argument("endpoints", nargs=-1, shell_complete=complete_endpoint)
 @click.option("-n", "--dry-run", is_flag=True, help="Report what would change only.")
 @click.option("--pull-only", is_flag=True, help="Only bring changes into the store.")
 @click.option("--push-only", is_flag=True, help="Only send the store out.")
@@ -1085,7 +1112,7 @@ def info(app):
 
 
 @admin.command()
-@click.argument("name", required=False)
+@click.argument("name", required=False, shell_complete=complete_template)
 @pass_app
 def templates(app, name):
     """List templates, or print the source of template NAME."""
@@ -1123,7 +1150,7 @@ def endpoints(app):
 
 
 @admin.command(no_args_is_help=True)
-@click.argument("endpoint")
+@click.argument("endpoint", shell_complete=complete_authorizable)
 @pass_app
 def auth(app, endpoint):
     """Authorize access for ENDPOINT (e.g. Google sign-in in a browser)."""
@@ -1133,7 +1160,7 @@ def auth(app, endpoint):
 
 
 @admin.command(no_args_is_help=True)
-@click.argument("endpoint")
+@click.argument("endpoint", shell_complete=complete_remote)
 @pass_app
 def remote(app, endpoint):
     """Show what ENDPOINT can see remotely (e.g. Google calendar ids)."""
@@ -1143,7 +1170,7 @@ def remote(app, endpoint):
 
 
 @admin.command(no_args_is_help=True)
-@click.argument("endpoint")
+@click.argument("endpoint", shell_complete=complete_held_endpoint)
 @click.option("-n", "--dry-run", is_flag=True, help="Only show what would be forgotten.")
 @click.option("-y", "--yes", is_flag=True, help="Don't ask for confirmation.")
 @pass_app
@@ -1183,7 +1210,7 @@ def reset(app, endpoint, dry_run, yes):
 
 
 @admin.command(no_args_is_help=True)
-@click.argument("events", nargs=-1, required=True)
+@click.argument("events", nargs=-1, required=True, shell_complete=complete_removed)
 @pass_app
 def restore(app, events):
     """Bring back removed EVENTS."""
