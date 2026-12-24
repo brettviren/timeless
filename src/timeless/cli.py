@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import click
 
 from . import attend, color, edit, query, rules, schedule, sync, term, when2meet
+from .completions import add_completions
 from .endpoints import indico
 from .config import Settings, load_settings
 from .endpoints import EndpointError, endpoint_types
@@ -115,6 +116,8 @@ def cli(ctx, config, db, tz, color_, now):
     or by (part of) the title.  Dates and times accept forms like
     "2026-12-21 14:00", "tomorrow 9am", "fri", "next mon 10:30", "+2d".
     """
+    if ctx.invoked_subcommand == "completions":
+        return  # needs no config, so works even when the config is broken
     settings = load_settings(config, db, tz)
     if color_:
         settings.display["color"] = color_
@@ -123,6 +126,9 @@ def cli(ctx, config, db, tz, color_, now):
     if now:
         when = parse_when(now, when.replace(tzinfo=None))[0].replace(tzinfo=zone)
     ctx.obj = App(settings, when)
+
+
+add_completions(cli, "timeless")
 
 
 def event_options(changing: bool):

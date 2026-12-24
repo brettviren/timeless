@@ -79,10 +79,23 @@ https://zoom.us/j/123456789?pwd=AbC
 | `meet`     | find a time to meet from what people write (pasted mail) |
 | `tui`      | browse day/week/month views, edit and sync interactively |
 | `sync`     | synchronize with configured endpoints                    |
+| `completions` | generate or install shell completion code             |
 | `admin`    | rarely used commands: `info`, `templates`, `colors`, `endpoints`, `auth`, `remote`, `reset`, `restore`, `purge`, `dump` |
 
 Every command has `-h`.  Name an event by the id prefix shown in
 listings or by any unique part of its title.
+
+### Shell completion
+
+```
+timeless completions             # print code for the current shell
+timeless completions -s fish     # or for bash, zsh, fish, powershell
+timeless completions -i          # install it where bash or fish finds it
+timeless completions -s zsh -o ~/.zfunc/_timeless
+```
+
+For zsh, put `fpath+=~/.zfunc` before `compinit` in `~/.zshrc`.  An
+existing file is only overwritten with `-f/--force`.
 
 ## Configuration
 
